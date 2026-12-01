@@ -29,6 +29,7 @@ from openvlharness.toolsmith.worker import CatalogWorker
 
 # Workers run confined where this host allows it, as the router runs them; elsewhere they run without isolation.
 ISOLATION = available()[0]
+PROCFS = os.path.isdir(f"/proc/{os.getpid()}")  # the worker starts its watchdog only where there is procfs
 
 TOOL = '''
 import os
@@ -745,6 +746,7 @@ class WorkerTests(unittest.TestCase):
             self.start(directory)
         self.assertEqual([name for name in os.listdir(temporary) if name.startswith(worker_module.HOME_PREFIX)], [])
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_the_memory_limit_holds_for_all_the_processes_of_a_worker(self):
         # Each child stays under the per-process address-space cap; together they pass memory_gib.
         worker = self.start(self.catalog("forker", "echo"), memory_gib=1)
@@ -773,6 +775,7 @@ class WorkerTests(unittest.TestCase):
         self.assertLess(max(len(line) for line in logs.output), 600)
         self.assertEqual(worker.execute("echo", {"value": "ab"}, tool_call_id="call-2")[1], 200)
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_the_idle_cpu_rule_does_not_stop_a_worker_whose_call_came_in_meanwhile(self):
         original, deciding = worker_module._Worker._exceed, threading.Event()
 
@@ -788,6 +791,7 @@ class WorkerTests(unittest.TestCase):
             payload, status = worker.execute("sleepy", {"value": "2"}, tool_call_id="call-2")
         self.assertEqual(status, 200, payload)
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_calls_a_tool_makes_to_generated_tools_do_not_keep_its_worker_busy(self):
         class Loopback(FakeClient):  # the router runs a call_tool to a generated tool on the same CatalogWorker
             worker = None
@@ -807,6 +811,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNotNone(first.process.poll())
         self.assertTrue(any("with no call in flight" in line for line in logs.output), logs.output)
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_the_watchdog_samples_a_slow_tree_less_often(self):
         samples = []
         real = worker_module.tree_usage
@@ -838,17 +843,27 @@ class WorkerTests(unittest.TestCase):
         self.assertLessEqual(worker_module.WATCH_MAX_SECONDS, 5)
 
     @staticmethod
-    def watch_one_late_window(cpu):
-        """Run the watchdog over an idle worker for one window whose second sample comes 12 seconds late."""
+    def watch_one_window(cpu, gap, stall=0):
+        """Run the watchdog over an idle worker for one window and return what it found exceeded.
+
+        The first sample reads the CPU time, then takes stall seconds more; the second comes gap
+        seconds after the first ends and reads cpu CPU-seconds more.
+        """
         clock, waits, samples, exceeded = [100.0], [], iter([(0, 5.0), (0, 5.0 + cpu)]), []
 
         def wait(seconds):
             waits.append(seconds)
             if len(waits) == 2:
-                clock[0] += 12
+                clock[0] += gap
             return len(waits) > 2
+
+        def measure():
+            usage = next(samples)
+            if len(waits) == 1:
+                clock[0] += stall
+            return usage
         worker = SimpleNamespace(
-            ended=SimpleNamespace(wait=wait), meter=SimpleNamespace(measure=lambda: next(samples)),
+            ended=SimpleNamespace(wait=wait), meter=SimpleNamespace(measure=measure),
             owner=SimpleNamespace(memory_limit=None), lock=threading.Lock(), started=0, checked=None,
             ready=SimpleNamespace(done=lambda: True), _busy=lambda: False, retiring=False, stopped=False,
             quiet_since=0.0, _exceed=lambda reason, kind: exceeded.append((reason, kind)) or True)
@@ -856,12 +871,16 @@ class WorkerTests(unittest.TestCase):
             worker_module._Worker._watch(worker)
         return exceeded
 
-    def test_a_late_sample_gets_an_idle_cpu_budget_for_its_longer_window(self):
+    def test_a_late_or_slow_sample_gets_an_idle_cpu_budget_for_its_longer_window(self):
         # In 12 seconds, 18% of a core is 2.16 CPU-seconds, under 2 per 10 seconds; 25% is 3, over it.
-        self.assertEqual(self.watch_one_late_window(0.18 * 12), [])
-        (reason, kind), = self.watch_one_late_window(0.25 * 12)
-        self.assertEqual(kind, "CPULimitExceeded")
-        self.assertIn("used 3.0 CPU-seconds in 12.0 seconds", reason)
+        # The 12 seconds are a second sample 12 seconds late, or a first one that read the CPU time
+        # and then took 2 seconds more.
+        for gap, stall in ((12, 0), (10, 2)):
+            with self.subTest(gap=gap, stall=stall):
+                self.assertEqual(self.watch_one_window(0.18 * 12, gap, stall), [])
+                (reason, kind), = self.watch_one_window(0.25 * 12, gap, stall)
+                self.assertEqual(kind, "CPULimitExceeded")
+                self.assertIn("used 3.0 CPU-seconds in 12.0 seconds", reason)
 
     def start_without_thread(self, prefix):
         """Start a worker on a host where its thread whose name starts with prefix cannot start.
@@ -887,13 +906,33 @@ class WorkerTests(unittest.TestCase):
         return process, home
 
     def test_a_worker_whose_thread_does_not_start_leaves_no_process_or_directory(self):
-        for prefix in ("toolsmith-worker-", "toolsmith-watchdog-"):  # the reader, and the watchdog after it
+        prefixes = ["toolsmith-worker-"]  # the reader
+        if PROCFS:  # the watchdog, which starts after it where there is procfs
+            prefixes.append("toolsmith-watchdog-")
+        for prefix in prefixes:
             with self.subTest(thread=prefix):
                 process, home = self.start_without_thread(prefix)
-                self.assertIsNotNone(process.poll())
+                self.assertIsNotNone(process.returncode)  # the worker waited for it: poll() here would reap it itself
                 self.assertFalse(Path(home).exists())
         self.assertEqual(self.start(self.catalog("echo")).execute("echo", {"value": "a"}, tool_call_id="call-1")[1],
                          200)
+
+    def test_a_spawner_thread_that_does_not_start_holds_up_no_later_start(self):
+        real_start, spawned = threading.Thread.start, []
+
+        def start(thread):  # as when the host has run out of threads
+            if thread.name == "toolsmith-spawner":
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+        with patch.object(worker_module, "_spawns", None):  # the router has started no worker yet
+            with patch.object(threading.Thread, "start", start), self.assertRaisesRegex(RuntimeError, "can't start"):
+                worker_module._spawn([sys.executable, "-c", "pass"])
+            argv = [sys.executable, "-c", "pass"]
+            later = threading.Thread(target=lambda: spawned.append(worker_module._spawn(argv)), daemon=True)
+            later.start()
+            later.join(30)
+        self.assertEqual(len(spawned), 1, "the next start waited for a spawner thread that never ran")
+        self.assertEqual(spawned[0].wait(timeout=30), 0)
 
     @pytest.mark.skipif(not ISOLATION, reason="the sandbox's own file systems exist only with isolation")
     def test_files_in_the_sandboxs_memory_backed_file_systems_count_toward_the_memory_limit(self):
@@ -1052,6 +1091,7 @@ class WorkerTests(unittest.TestCase):
                     process.stdout.close()
                 self.assertGreater(min(samples), 60, samples)
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_the_last_memory_read_stands_in_for_a_process_that_shows_none(self):
         me, last = os.getpid(), {}
         read = worker_module._process_usage(me, last=last)[1]
@@ -1072,6 +1112,7 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual([meter.private_bytes(), meter.private_bytes()], [0, 0])
         self.assertEqual(asked, [["/"]])
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_where_proc_hides_their_addresses_a_child_is_not_taken_for_a_vforked_one(self):
         # For a process the router may not trace, /proc shows the code and stack addresses as 1, 1 and 0.
         boot = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
@@ -1120,6 +1161,7 @@ class WorkerTests(unittest.TestCase):
         large = worker.execute("memfd_writer", {"value": str(300 << 20)}, tool_call_id="call-2")[0]["result"]
         self.assertEqual((small, large), ("written", "OSError: File too large"))
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_tree_usage_counts_a_process_and_its_descendants(self):
         holder = ("import time\nblock = bytearray(64 << 20)\nfor offset in range(0, len(block), 4096):\n"
                   "    block[offset] = 1\nprint('held', flush=True)\ntime.sleep(60)\n")
@@ -1138,6 +1180,7 @@ class WorkerTests(unittest.TestCase):
                 self.assertGreater(cpu, 0)
         self.assertIsNone(worker_module.tree_usage(parent.pid, parent.pid))  # its parent is not the one given
 
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_work_left_running_after_a_call_stops_the_worker_within_about_one_window(self):
         # The thresholds are module constants; small ones keep the test short.
         worker = self.start(self.catalog("burner", "echo"))
@@ -1154,8 +1197,8 @@ class WorkerTests(unittest.TestCase):
                     time.sleep(0.1)
             self.assertIsNotNone(first.process.poll())
             self.assertLess(time.monotonic() - returned, 0.5 + 2 + 1.5)  # settling, one window, two samples
-            self.assertTrue(any(re.search(r"CPU-seconds in \d+\.\d seconds with no call in flight, more than 0\.5 per 2 "
-                                          "seconds", line) for line in logs.output), logs.output)
+            stopped = r"CPU-seconds in \d+\.\d seconds with no call in flight, more than 0\.5 per 2 seconds"
+            self.assertTrue(any(re.search(stopped, line) for line in logs.output), logs.output)
             self.assertEqual(worker.execute("echo", {"value": "ab"}, tool_call_id="call-3"),
                              (_build_success_payload("echo", "call-3", 2, {}), 200))
             self.assertIsNot(worker.current, first)

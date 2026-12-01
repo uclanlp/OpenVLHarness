@@ -29,6 +29,7 @@ from openvlharness.toolsmith.pipeline.verification import review, run_once, scan
 
 # Gate 1 runs confined where this host allows it, as the pipeline runs it; elsewhere without isolation.
 ISOLATION = available()[0]
+PROCFS = os.path.isdir(f"/proc/{os.getpid()}")  # Gate 1 measures its runs only where there is procfs
 
 TOOL = '''import re
 
@@ -221,6 +222,7 @@ class GateTests(unittest.TestCase):
                     if not marker.exists():  # unblock the reader
                         os.close(os.open(Path(directory, "fifo"), os.O_RDWR | os.O_NONBLOCK))
 
+    @pytest.mark.skipif(not PROCFS, reason="Gate 1 measures memory through /proc, which only Linux has")
     def test_gate_one_stops_a_candidate_whose_processes_together_hold_too_much_memory(self):
         from openvlharness.toolsmith.pipeline import verification
 

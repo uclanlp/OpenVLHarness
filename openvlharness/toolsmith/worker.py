@@ -257,8 +257,9 @@ def _spawn(argv, **options):
     global _spawns
     with _spawns_lock:
         if _spawns is None:
-            _spawns = queue.SimpleQueue()
-            threading.Thread(target=_serve_spawns, args=(_spawns,), name="toolsmith-spawner", daemon=True).start()
+            spawns = queue.SimpleQueue()
+            threading.Thread(target=_serve_spawns, args=(spawns,), name="toolsmith-spawner", daemon=True).start()
+            _spawns = spawns  # only once a thread serves it: requests on a queue nobody reads wait forever
         started = concurrent.futures.Future()
         _spawns.put((started, argv, options))
     return started.result()
@@ -1051,9 +1052,11 @@ class _Worker:
             if not settled:
                 window = None
             elif window is None or window[2] != started:  # a call came and went between two samples
-                window = (now, cpu, started)
+                window = (began, cpu, started)
             elif now - window[0] >= IDLE_CPU_WINDOW_SECONDS:
-                # A late sample makes the window longer than IDLE_CPU_WINDOW_SECONDS; the budget grows with it.
+                # A window runs from before its first sample to after its last, so it covers the CPU time
+                # they read even when a sample is slow; a late or slow sample makes it longer than
+                # IDLE_CPU_WINDOW_SECONDS, and the budget grows with it.
                 elapsed, used = now - window[0], cpu - window[1]
                 if used > IDLE_CPU_SECONDS * elapsed / IDLE_CPU_WINDOW_SECONDS:
                     self.checked = started
@@ -1061,7 +1064,7 @@ class _Worker:
                                     f"in flight, more than {IDLE_CPU_SECONDS:g} per {IDLE_CPU_WINDOW_SECONDS:g} "
                                     "seconds: a tool left work running after its call returned", "CPULimitExceeded"):
                         return
-                window = (now, cpu, started)
+                window = (began, cpu, started)
 
     def _exceed(self, reason, kind):
         """Stop a worker that passed a limit: its calls in flight fail with reason, and the next call starts another.
