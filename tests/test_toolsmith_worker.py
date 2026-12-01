@@ -837,6 +837,64 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(waits, [worker_module.WATCH_SECONDS] + [worker_module.WATCH_MAX_SECONDS] * 3)
         self.assertLessEqual(worker_module.WATCH_MAX_SECONDS, 5)
 
+    @staticmethod
+    def watch_one_late_window(cpu):
+        """Run the watchdog over an idle worker for one window whose second sample comes 12 seconds late."""
+        clock, waits, samples, exceeded = [100.0], [], iter([(0, 5.0), (0, 5.0 + cpu)]), []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 2:
+                clock[0] += 12
+            return len(waits) > 2
+        worker = SimpleNamespace(
+            ended=SimpleNamespace(wait=wait), meter=SimpleNamespace(measure=lambda: next(samples)),
+            owner=SimpleNamespace(memory_limit=None), lock=threading.Lock(), started=0, checked=None,
+            ready=SimpleNamespace(done=lambda: True), _busy=lambda: False, retiring=False, stopped=False,
+            quiet_since=0.0, _exceed=lambda reason, kind: exceeded.append((reason, kind)) or True)
+        with patch.object(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            worker_module._Worker._watch(worker)
+        return exceeded
+
+    def test_a_late_sample_gets_an_idle_cpu_budget_for_its_longer_window(self):
+        # In 12 seconds, 18% of a core is 2.16 CPU-seconds, under 2 per 10 seconds; 25% is 3, over it.
+        self.assertEqual(self.watch_one_late_window(0.18 * 12), [])
+        (reason, kind), = self.watch_one_late_window(0.25 * 12)
+        self.assertEqual(kind, "CPULimitExceeded")
+        self.assertIn("used 3.0 CPU-seconds in 12.0 seconds", reason)
+
+    def start_without_thread(self, prefix):
+        """Start a worker on a host where its thread whose name starts with prefix cannot start.
+
+        Returns the worker process the attempt spawned and its private directory.
+        """
+        from openvlharness.toolsmith.errors import WorkerStartError
+
+        spawned, real_spawn, real_start = [], worker_module._spawn, threading.Thread.start
+
+        def spawn(argv, **options):
+            spawned.append((real_spawn(argv, **options), options["cwd"]))
+            return spawned[-1][0]
+
+        def start(thread):  # as when the host has run out of threads
+            if thread.name.startswith(prefix):
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+        with patch.object(worker_module, "_spawn", spawn), patch.object(threading.Thread, "start", start), \
+                self.assertRaisesRegex(WorkerStartError, "^the ToolSmith worker cannot start: can't start"):
+            self.start(self.catalog("echo"))
+        (process, home), = spawned
+        return process, home
+
+    def test_a_worker_whose_thread_does_not_start_leaves_no_process_or_directory(self):
+        for prefix in ("toolsmith-worker-", "toolsmith-watchdog-"):  # the reader, and the watchdog after it
+            with self.subTest(thread=prefix):
+                process, home = self.start_without_thread(prefix)
+                self.assertIsNotNone(process.poll())
+                self.assertFalse(Path(home).exists())
+        self.assertEqual(self.start(self.catalog("echo")).execute("echo", {"value": "a"}, tool_call_id="call-1")[1],
+                         200)
+
     @pytest.mark.skipif(not ISOLATION, reason="the sandbox's own file systems exist only with isolation")
     def test_files_in_the_sandboxs_memory_backed_file_systems_count_toward_the_memory_limit(self):
         # Three files of 200 MiB in /tmp: no process maps them, and each is under the file-size cap.
@@ -1096,8 +1154,8 @@ class WorkerTests(unittest.TestCase):
                     time.sleep(0.1)
             self.assertIsNotNone(first.process.poll())
             self.assertLess(time.monotonic() - returned, 0.5 + 2 + 1.5)  # settling, one window, two samples
-            self.assertTrue(any("CPU-seconds in 2 seconds with no call in flight" in line for line in logs.output),
-                            logs.output)
+            self.assertTrue(any(re.search(r"CPU-seconds in \d+\.\d seconds with no call in flight, more than 0\.5 per 2 "
+                                          "seconds", line) for line in logs.output), logs.output)
             self.assertEqual(worker.execute("echo", {"value": "ab"}, tool_call_id="call-3"),
                              (_build_success_payload("echo", "call-3", 2, {}), 200))
             self.assertIsNot(worker.current, first)

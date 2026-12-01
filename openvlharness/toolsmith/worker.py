@@ -86,8 +86,9 @@ WATCH_BACKOFF = 10
 WATCH_MAX_SECONDS = 5
 # Work a tool leaves running after its call returns: when no call has been in flight for a whole
 # window, the worker's processes may use at most IDLE_CPU_SECONDS of CPU time in it, or the worker
-# is stopped. A window starts IDLE_SETTLE_SECONDS after the last call ended, once the thread pools
-# of numerical libraries have stopped spinning.
+# is stopped; a window that a late sample makes longer gets a budget in proportion. A window starts
+# IDLE_SETTLE_SECONDS after the last call ended, once the thread pools of numerical libraries have
+# stopped spinning.
 IDLE_CPU_WINDOW_SECONDS = 10
 IDLE_CPU_SECONDS = 2
 IDLE_SETTLE_SECONDS = 1
@@ -792,8 +793,14 @@ class _Worker:
     """One worker process: its pipes, the calls it is running and the thread that reads its messages."""
 
     def __init__(self, owner, files, environment, limits):
-        """Write the catalog copy to a private directory and start the process."""
+        """Write the catalog copy to a private directory, then start the process and the threads that serve it.
+
+        A thread that does not start (the host has run out of them) stops the process and
+        removes the directory before the error reaches the caller.
+        """
         self.owner = owner
+        self.process_lock = threading.Lock()
+        self.outbox = self.reader = None  # the writer's queue and the reader, once they exist
         self.home = Path(tempfile.mkdtemp(prefix=HOME_PREFIX))
         self.catalog = self.home / "catalog"
         try:
@@ -816,34 +823,50 @@ class _Worker:
         except BaseException:
             shutil.rmtree(self.home, ignore_errors=True)
             raise
-        threading.Thread(target=_copy_to_stderr, args=(self.process.stderr, self.process.pid, owner.stderr_budget),
-                         daemon=True).start()
-        self.meter = TreeMeter(self.process.pid, mounts)
-        self.channel = _Channel(self.process.stdout, None, limit=limits["message_bytes"])
-        # One thread writes to the worker, so a worker that stops reading blocks no caller.
-        self.outbox = queue.SimpleQueue()
-        threading.Thread(target=self._write, daemon=True).start()
-        self.ready = concurrent.futures.Future()
-        self.calls = {}
-        self.deadlines = {}  # when each call in flight reaches its time limit (time.monotonic)
-        self.abandoned = set()
-        self.ids = itertools.count(1)
-        self.lock = threading.Lock()
-        self.process_lock = threading.Lock()
-        self.retiring = self.stopped = False
-        self.reason = None
-        self.exceeded = None  # (reason, error kind) once the watchdog stopped the worker for a limit
-        self.started = 0  # calls submitted so far, which tells the watchdog that a call came and went
-        self.nested = set()  # calls in flight that this worker's own call_tool made (see CatalogWorker._forward)
-        self.checked = None  # self.started when the watchdog last found the worker idle
-        self.quiet_since = time.monotonic()  # when the last call in flight ended
-        self.tools = []
-        self.forwarding = 0
-        self.ended = threading.Event()  # set once the process has ended, which stops the watchdog
-        self.reader = threading.Thread(target=self._read, name=f"toolsmith-worker-{self.process.pid}", daemon=True)
-        self.reader.start()
-        if os.path.isdir(f"/proc/{self.process.pid}"):  # the watchdog reads /proc, which Linux has
-            threading.Thread(target=self._watch, name=f"toolsmith-watchdog-{self.process.pid}", daemon=True).start()
+        try:
+            threading.Thread(target=_copy_to_stderr, args=(self.process.stderr, self.process.pid,
+                                                           owner.stderr_budget), daemon=True).start()
+            self.meter = TreeMeter(self.process.pid, mounts)
+            self.channel = _Channel(self.process.stdout, None, limit=limits["message_bytes"])
+            # One thread writes to the worker, so a worker that stops reading blocks no caller.
+            self.outbox = queue.SimpleQueue()
+            threading.Thread(target=self._write, daemon=True).start()
+            self.ready = concurrent.futures.Future()
+            self.calls = {}
+            self.deadlines = {}  # when each call in flight reaches its time limit (time.monotonic)
+            self.abandoned = set()
+            self.ids = itertools.count(1)
+            self.lock = threading.Lock()
+            self.retiring = self.stopped = False
+            self.reason = None
+            self.exceeded = None  # (reason, error kind) once the watchdog stopped the worker for a limit
+            self.started = 0  # calls submitted so far, which tells the watchdog that a call came and went
+            self.nested = set()  # calls in flight that this worker's own call_tool made (see CatalogWorker._forward)
+            self.checked = None  # self.started when the watchdog last found the worker idle
+            self.quiet_since = time.monotonic()  # when the last call in flight ended
+            self.tools = []
+            self.forwarding = 0
+            self.ended = threading.Event()  # set once the process has ended, which stops the watchdog
+            self.reader = threading.Thread(target=self._read, name=f"toolsmith-worker-{self.process.pid}",
+                                           daemon=True)
+            self.reader.start()
+            if os.path.isdir(f"/proc/{self.process.pid}"):  # the watchdog reads /proc, which Linux has
+                threading.Thread(target=self._watch, name=f"toolsmith-watchdog-{self.process.pid}",
+                                 daemon=True).start()
+        except BaseException:
+            self._abort()
+            raise
+
+    def _abort(self):
+        """Kill the process of a worker that failed to start, end the threads it has and remove its directory."""
+        self.kill()
+        with self.process_lock:
+            self.process.wait()
+        if self.outbox is not None:
+            self.outbox.put(None)  # the writer, if it started, ends
+        if self.reader is not None and self.reader.ident is not None:
+            self.reader.join(EXIT_SECONDS + 5)  # it reads to the end of the pipe, which the kill closed
+        shutil.rmtree(self.home, ignore_errors=True)
 
     def submit(self, tool_name, args, *, nested=False):
         """Send one call and return its ID and the future of the worker's answer.
@@ -1030,12 +1053,13 @@ class _Worker:
             elif window is None or window[2] != started:  # a call came and went between two samples
                 window = (now, cpu, started)
             elif now - window[0] >= IDLE_CPU_WINDOW_SECONDS:
-                used = cpu - window[1]
-                if used > IDLE_CPU_SECONDS:
+                # A late sample makes the window longer than IDLE_CPU_WINDOW_SECONDS; the budget grows with it.
+                elapsed, used = now - window[0], cpu - window[1]
+                if used > IDLE_CPU_SECONDS * elapsed / IDLE_CPU_WINDOW_SECONDS:
                     self.checked = started
-                    if self._exceed(f"its processes used {used:.1f} CPU-seconds in {IDLE_CPU_WINDOW_SECONDS:g} seconds "
-                                    f"with no call in flight, more than {IDLE_CPU_SECONDS:g}: a tool left work running "
-                                    "after its call returned", "CPULimitExceeded"):
+                    if self._exceed(f"its processes used {used:.1f} CPU-seconds in {elapsed:.1f} seconds with no call "
+                                    f"in flight, more than {IDLE_CPU_SECONDS:g} per {IDLE_CPU_WINDOW_SECONDS:g} "
+                                    "seconds: a tool left work running after its call returned", "CPULimitExceeded"):
                         return
                 window = (now, cpu, started)
 
@@ -1346,7 +1370,7 @@ class CatalogWorker:
         """
         try:
             worker = _Worker(self, self.files, self.environment, self.limits)
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:  # no process, or no thread to serve it
             raise WorkerStartError(f"the ToolSmith worker cannot start: {exc}") from exc
         with self.lock:
             self.workers.add(worker)
