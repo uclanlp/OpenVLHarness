@@ -843,11 +843,12 @@ class WorkerTests(unittest.TestCase):
         self.assertLessEqual(worker_module.WATCH_MAX_SECONDS, 5)
 
     @staticmethod
-    def watch_one_window(cpu, gap, stall=0):
+    def watch_one_window(cpu, gap, stall=0, call_ends=None):
         """Run the watchdog over an idle worker for one window and return what it found exceeded.
 
-        The first sample reads the CPU time, then takes stall seconds more; the second comes gap
-        seconds after the first ends and reads cpu CPU-seconds more.
+        The first sample reads the CPU time, then takes stall seconds more, during which a call
+        that was running ends at call_ends, if given; the second sample comes gap seconds after
+        the first ends and reads cpu CPU-seconds more.
         """
         clock, waits, samples, exceeded = [100.0], [], iter([(0, 5.0), (0, 5.0 + cpu)]), []
 
@@ -861,6 +862,8 @@ class WorkerTests(unittest.TestCase):
             usage = next(samples)
             if len(waits) == 1:
                 clock[0] += stall
+                if call_ends is not None:
+                    worker.quiet_since = call_ends
             return usage
         worker = SimpleNamespace(
             ended=SimpleNamespace(wait=wait), meter=SimpleNamespace(measure=measure),
@@ -881,6 +884,11 @@ class WorkerTests(unittest.TestCase):
                 (reason, kind), = self.watch_one_window(0.25 * 12, gap, stall)
                 self.assertEqual(kind, "CPULimitExceeded")
                 self.assertIn("used 3.0 CPU-seconds in 12.0 seconds", reason)
+
+    def test_a_sample_that_overlaps_the_end_of_a_call_opens_no_idle_cpu_window(self):
+        # The first sample reads the CPU time at 100 while a call runs. The call uses 3 CPU-seconds
+        # more and ends at 104, the sample at 106, and the worker stays idle after the call.
+        self.assertEqual(self.watch_one_window(3.0, gap=5, stall=6, call_ends=104), [])
 
     def start_without_thread(self, prefix):
         """Start a worker on a host where its thread whose name starts with prefix cannot start.

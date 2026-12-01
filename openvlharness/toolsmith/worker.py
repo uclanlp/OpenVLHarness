@@ -1047,7 +1047,9 @@ class _Worker:
             now = time.monotonic()
             with self.lock:
                 idle = self.ready.done() and not self._busy() and not self.retiring and not self.stopped
-                settled = idle and now - self.quiet_since >= IDLE_SETTLE_SECONDS
+                # Settled before the sample began: it may have read the CPU time early, so a sample
+                # that overlaps the end of a call can include the call's own work.
+                settled = idle and began - self.quiet_since >= IDLE_SETTLE_SECONDS
                 started = self.started
             if not settled:
                 window = None
