@@ -827,42 +827,133 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(worker.current.started, 1)
 
     @staticmethod
-    def walk_twice_with_a_reap(reap_on, born_late):
-        """Walk a parent and its child twice; during the second walk the parent reaps the child.
+    def fake_tree(cpu, children, parent=lambda pid: 10, reap=lambda pid: None):
+        """Patch /proc for tree_usage: cpu, children and parent describe each process but the root, 10.
 
-        Process 10 (parent 1) used 1 CPU-second and its child 11 used 3; once reaped, 11's time
-        counts in 10's. The reap comes as the walk lists 10's children (reap_on "listing") or
-        reads 10 (reap_on "read"). With born_late, 11 is born after the first walk. Returns the
-        CPU time of each walk.
+        A process for which cpu gives None is gone. 10's parent is this process. reap(pid)
+        runs after each read of process pid, and may reap or move processes.
         """
-        born, reaped, reaping, last = [not born_late], [False], [False], {}
-
         def usage(pid, memory=True, last=None):
-            if pid == 11 and (reaped[0] or not born[0]):
+            seconds = cpu(pid)
+            if seconds is None:
                 raise FileNotFoundError(pid)
             if last is not None:
                 last[pid] = (b"start", 0, None)
-            seconds = 1 + 3 * reaped[0] if pid == 10 else 3
-            if pid == 10 and reaping[0] and reap_on == "read":
-                reaped[0] = True  # once 10 is read
-            return (1 if pid == 10 else 10), 0, seconds, None
+            reap(pid)
+            return os.getpid() if pid == 10 else parent(pid), 0, seconds, None
+        return patch.multiple(worker_module, _process_usage=usage, _child_pids=children,
+                              _shares_parent_memory=lambda parent, child: False, _has_children_files=True)
+
+    @staticmethod
+    def reaped_during_a_walk(reap_on, born_late):
+        """Measure a parent and its child twice; during the second walk the parent reaps the child.
+
+        Process 10 used 1 CPU-second and its child 11 used 3; once reaped, 11's time counts in
+        10's. The reap comes as the walk lists 10's children (reap_on "listing") or once it has
+        read 10 (reap_on "read"). With born_late, 11 is born after the first walk. Returns the
+        (floor, ceiling) of each measure.
+        """
+        born, reaped, reaping = [not born_late], [False], [False]
+
+        def cpu(pid):
+            if pid == 10:
+                return 1 + 3 * reaped[0]
+            return None if reaped[0] or not born[0] else 3
 
         def children(pid):
             listed = [11] if pid == 10 and born[0] and not reaped[0] else []
             if pid == 10 and reaping[0] and reap_on == "listing":
-                reaped[0] = True  # once listed
+                reaped[0] = True
             return listed
-        with patch.multiple(worker_module, _process_usage=usage, _child_pids=children,
-                            _shares_parent_memory=lambda parent, child: False, _has_children_files=True):
-            first = worker_module.tree_usage(10, 1, last=last)[1]
-            born[0] = reaping[0] = True
-            return first, worker_module.tree_usage(10, 1, last=last)[1]
 
-    def test_a_child_reaped_during_a_walk_keeps_its_cpu_time_counted(self):
+        def reap(pid):
+            if pid == 10 and reaping[0] and reap_on == "read":
+                reaped[0] = True
+        meter = worker_module.TreeMeter(10)
+        with WorkerTests.fake_tree(cpu, children, reap=reap):
+            first = meter.measure()[1:3]
+            born[0] = reaping[0] = True
+            return first, meter.measure()[1:3]
+
+    def test_a_child_reaped_during_a_walk_is_in_the_cpu_ceiling(self):
         for reap_on in ("listing", "read"):
             for born_late in (False, True):  # a child met in the previous walk, or one born since
                 with self.subTest(reap_on=reap_on, born_late=born_late):
-                    self.assertEqual(self.walk_twice_with_a_reap(reap_on, born_late), (1 if born_late else 4, 4))
+                    first, (floor, ceiling) = self.reaped_during_a_walk(reap_on, born_late)
+                    self.assertEqual(first, (1, 1) if born_late else (4, 4))
+                    self.assertLessEqual(floor, 4)
+                    self.assertEqual(ceiling, 4)
+
+    def test_a_process_the_walk_missed_after_its_parent_exited_is_in_the_cpu_ceiling(self):
+        # 10 (1 CPU-second) has a child 11 (2), whose child 12 (3) lives on. Before the second walk 11
+        # exits and 10 reaps it; 12 moves under 10 only after the walk has listed 10's children.
+        moved = [False]
+
+        def cpu(pid):
+            return {10: 3 if moved[0] else 1, 11: None if moved[0] else 2, 12: 3}[pid]
+
+        def children(pid):
+            return {10: [11] if not moved[0] else [], 11: [] if moved[0] else [12]}.get(pid, [])
+        meter = worker_module.TreeMeter(10)
+        with self.fake_tree(cpu, children, parent=lambda pid: 11 if pid == 12 and not moved[0] else 10):
+            self.assertEqual(meter.measure()[1:3], (6, 6))
+            moved[0] = True
+            self.assertEqual(meter.measure()[1:3], (3, 6))
+
+    def test_an_idle_cpu_window_starts_at_a_ceiling_and_ends_at_a_floor(self):
+        # used = 8.0 - 5.0: a floor at the start or a ceiling at the end would make it 4.0.
+        samples = iter([(0, 4.0, 5.0, frozenset()), (0, 8.0, 9.0, frozenset())])
+        (reason, kind), = self.watch_idle(lambda: next(samples), gaps=(11,))
+        self.assertEqual(kind, "CPULimitExceeded")
+        self.assertIn("used 3.0 CPU-seconds in 11.0 seconds", reason)
+        # The next window starts at the ceiling too: 2 CPU-seconds in 11 from 7.0 to 9.0; from 6.0, 3.
+        samples = iter([(0, 5.0, 5.0, frozenset()), (0, 6.0, 7.0, frozenset()), (0, 9.0, 9.0, frozenset())])
+        self.assertEqual(self.watch_idle(lambda: next(samples), gaps=(11, 11)), [])
+
+    def test_processes_that_end_in_an_idle_cpu_window_take_their_rounding_off(self):
+        # 2.5 CPU-seconds more in 11, against a budget of 2.2: from the 100 processes of the start, 99
+        # ended, each of which may have added ENDING_TICKS of rounding to its reaper's time.
+        ended = worker_module.ENDING_TICKS / worker_module._TICKS * 99
+        samples = iter([(0, 5.0, 5.0, frozenset(range(100))), (0, 7.5, 7.5, frozenset({0}))])
+        self.assertEqual(self.watch_idle(lambda: next(samples), gaps=(11,)), [])
+        samples = iter([(0, 5.0, 5.0, frozenset(range(100))), (0, 7.5 + ended, 7.5 + ended, frozenset({0}))])
+        (reason, kind), = self.watch_idle(lambda: next(samples), gaps=(11,))
+        self.assertEqual(kind, "CPULimitExceeded")
+        self.assertIn("used 2.5 CPU-seconds in 11.0 seconds", reason)
+
+    def test_children_reaped_in_the_walks_of_one_sample_start_no_false_idle_cpu_window(self):
+        # 10 (1 CPU-second) reaps its finished children 11 and 12 (3 each) during one sample, each
+        # after it was read: the walk counts 4 where the tree holds 7. A window that started at 4
+        # would find, 11 seconds later, 3 CPU-seconds the idle worker never used.
+        pending, reaped = [11, 12], set()
+
+        def cpu(pid):
+            return None if pid in reaped else (1 + 3 * len(reaped) if pid == 10 else 3)
+
+        def reap(pid):
+            if pid == 10 and pending:
+                reaped.add(pending.pop(0))
+        with self.fake_tree(cpu, lambda pid: [c for c in (11, 12) if c not in reaped] if pid == 10 else [], reap=reap):
+            self.assertEqual(self.watch_idle(worker_module.TreeMeter(10).measure, gaps=(5, 6)), [])
+
+    @staticmethod
+    def watch_idle(measure, gaps):
+        """Run the watchdog over a settled, idle worker: one sample, then one after each gap; return what it stopped."""
+        clock, waits, exceeded = [100.0], [], []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if 1 < len(waits) <= len(gaps) + 1:
+                clock[0] += gaps[len(waits) - 2]
+            return len(waits) > len(gaps) + 1
+        worker = SimpleNamespace(
+            ended=SimpleNamespace(wait=wait), meter=SimpleNamespace(measure=measure),
+            owner=SimpleNamespace(memory_limit=None), lock=threading.Lock(), started=0, checked=None,
+            ready=SimpleNamespace(done=lambda: True), _busy=lambda: False, retiring=False, stopped=False,
+            quiet_since=0.0, _exceed=lambda reason, kind: exceeded.append((reason, kind)) or True)
+        with patch.object(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            worker_module._Worker._watch(worker)
+        return exceeded
 
     @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_a_process_gone_after_its_cpu_time_was_read_keeps_it(self):
@@ -894,7 +985,8 @@ class WorkerTests(unittest.TestCase):
         def wait(seconds):
             waits.append(seconds)
             return len(waits) > 3
-        worker = SimpleNamespace(ended=SimpleNamespace(wait=wait), meter=SimpleNamespace(measure=lambda: (0, 0.0)),
+        idle = SimpleNamespace(measure=lambda: (0, 0.0, 0.0, frozenset()))
+        worker = SimpleNamespace(ended=SimpleNamespace(wait=wait), meter=idle,
                                  owner=SimpleNamespace(memory_limit=None), lock=threading.Lock(), started=0,
                                  ready=SimpleNamespace(done=lambda: False))
         with patch.object(worker_module, "time", SimpleNamespace(monotonic=lambda: next(clock))):
@@ -910,7 +1002,8 @@ class WorkerTests(unittest.TestCase):
         that was running ends at call_ends, if given; the second sample comes gap seconds after
         the first ends and reads cpu CPU-seconds more.
         """
-        clock, waits, samples, exceeded = [100.0], [], iter([(0, 5.0), (0, 5.0 + cpu)]), []
+        samples = iter([(0, 5.0, 5.0, frozenset()), (0, 5.0 + cpu, 5.0 + cpu, frozenset())])
+        clock, waits, exceeded = [100.0], [], []
 
         def wait(seconds):
             waits.append(seconds)

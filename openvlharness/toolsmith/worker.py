@@ -92,6 +92,9 @@ WATCH_MAX_SECONDS = 5
 IDLE_CPU_WINDOW_SECONDS = 10
 IDLE_CPU_SECONDS = 2
 IDLE_SETTLE_SECONDS = 1
+# /proc gives each of a process's four CPU times in clock ticks, rounded down; when the process
+# ends, its exact times join its reaper's, which can show up to this many ticks more in all.
+ENDING_TICKS = 4
 MAX_FORWARDED = 256  # call_tool calls of one worker's tools the router runs at once; each holds a thread
 OPEN_FILES = 4096  # file descriptors of each worker process
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -664,7 +667,7 @@ def _children_files():
     return _has_children_files
 
 
-def tree_usage(root, parent, *, mapped_files=False, last=None):
+def tree_usage(root, parent, *, mapped_files=False, last=None, met=None):
     """Return (memory in bytes, CPU seconds, mapped file bytes) of a process and all its descendants.
 
     Returns None when the process is gone. A process is counted only while its parent is
@@ -676,40 +679,24 @@ def tree_usage(root, parent, *, mapped_files=False, last=None):
     dictionary that _process_usage keeps between walks; processes no longer met leave it. Confined,
     every process of the worker stays a descendant of its launcher (orphans are adopted
     by the namespace's init); without isolation, a process that detaches from the worker's
-    tree is not counted.
+    tree is not counted. met, a list, gets the PID of each process counted, in the order
+    of the walk.
 
     A walk lists a process's children, then reads the process, then its children, so it
     never counts CPU time twice. A child its parent reaps before the parent is read is in
-    the parent's CPU time; one reaped after it is in neither, and the walk finds it gone.
-    When a process the walk expected is gone, the walk is made once more and the larger
-    CPU time stands.
-    """
-    first = _walk(root, parent, mapped_files, last)
-    if first is None or not first[3]:
-        return first and first[:3]
-    second = _walk(root, parent, mapped_files, last)
-    if second is None:
-        return None
-    return second[0], max(first[1], second[1]), second[2]
-
-
-def _walk(root, parent, mapped_files, last):
-    """One walk of tree_usage: (memory, CPU seconds, mapped file bytes, whether a process went missing), or None.
-
-    A process is missing when a child listed in the walk cannot be read or has another
-    parent, or when one met in the previous walk (in last) is not met in this one.
+    the parent's CPU time; one reaped after the parent was read and before it is read is
+    in neither (see TreeMeter.measure).
     """
     memory = cpu = mapped = 0
     excluded = False  # read once a process maps enough shmem (see _not_sandbox_shmem)
-    stack, seen, missing = [(root, parent)], set(), False
-    previous = set(last or ())
+    stack, seen = [(root, parent)], set()
     scanned = None if _children_files() else _children_map()
     while stack:
         pid, expected = stack.pop()
         if pid in seen:
             continue
         seen.add(pid)
-        # Listed before the process is read: a child reaped after the listing is in its CPU time or missing.
+        # Listed before the process is read: a child reaped before that read is in the process's CPU time.
         children = _child_pids(pid) if scanned is None else scanned.get(pid, [])
         # Asked before the memory is read: a vforked child that execs meanwhile has its own by then.
         own = pid == root or not _shares_parent_memory(expected, pid)
@@ -718,14 +705,14 @@ def _walk(root, parent, mapped_files, last):
         except (OSError, ValueError, IndexError):
             if pid == root:
                 return None
-            missing = True
             continue
         if actual != expected:
             if pid == root:
                 return None
-            missing = True
             continue
         cpu, memory = cpu + seconds, memory + used
+        if met is not None:
+            met.append(pid)
         if mapped_files and shmem is not None and shmem >= SHMEM_DETAIL_BYTES:
             if excluded is False:
                 excluded = _not_sandbox_shmem()
@@ -733,7 +720,7 @@ def _walk(root, parent, mapped_files, last):
         stack += [(child, pid) for child in children]
     for pid in set(last or ()) - seen:
         del last[pid]
-    return memory, cpu, mapped, missing or bool(previous - seen)
+    return memory, cpu, mapped
 
 
 class TreeMeter:
@@ -754,15 +741,36 @@ class TreeMeter:
         self.root, self.mounts, self.init = root, list(mounts), None
         self.paths = None  # the sandbox's own file systems, once its root has appeared
         self.last = {}  # see tree_usage
+        self.met = []  # the processes the last walk counted, in its order
 
     def measure(self):
-        """Return (memory in bytes, CPU seconds), or None once the root process is gone."""
+        """Return (memory in bytes, CPU seconds floor, CPU seconds ceiling, PIDs of the ceiling), or None.
+
+        None means the root process is gone. The floor is the walk's count, which may leave
+        out the time of a child reaped during the walk but never counts any twice. The
+        ceiling reads the CPU time of the processes again, children before parents, after
+        those the previous walk met that this one did not: a process reaped meanwhile is
+        then in its reaper's time, read after it, and one reaped after it was read counts
+        twice. So the floor is at most what the processes have used, and the ceiling at
+        least that, but for processes born during the walk and for rounding: /proc gives
+        each time in whole clock ticks, rounded down, and an ending process's exact time
+        joins its reaper's, which can add up to ENDING_TICKS to the count.
+        """
         private = self.private_bytes()
-        usage = tree_usage(self.root, os.getpid(), mapped_files=private > 0, last=self.last)
+        met = []
+        usage = tree_usage(self.root, os.getpid(), mapped_files=private > 0, last=self.last, met=met)
         if usage is None:
             return None
-        memory, cpu, mapped = usage
-        return memory - min(mapped, private) + private, cpu
+        memory, floor, mapped = usage
+        current, ceiling, counted = set(met), 0, set()
+        for pid in [*(pid for pid in reversed(self.met) if pid not in current), *reversed(met)]:
+            try:
+                ceiling += _process_usage(pid, memory=False)[2]
+            except (OSError, ValueError, IndexError):
+                continue  # gone: reaped, and in its reaper's time, read after it
+            counted.add(pid)
+        self.met = met
+        return memory - min(mapped, private) + private, floor, ceiling, frozenset(counted)
 
     def private_bytes(self):
         """Bytes held in the sandbox's own memory-backed file systems; 0 without mounts or before the sandbox's root."""
@@ -1064,7 +1072,7 @@ class _Worker:
             usage = self.meter.measure()
             if usage is None:
                 continue  # the process has ended; the reader is about to notice
-            memory, cpu = usage
+            memory, floor, ceiling, pids = usage
             wait = min(WATCH_MAX_SECONDS, max(WATCH_SECONDS, WATCH_BACKOFF * (time.monotonic() - began)))
             limit = self.owner.memory_limit
             if limit and memory > limit:
@@ -1081,19 +1089,23 @@ class _Worker:
             if not settled:
                 window = None
             elif window is None or window[2] != started:  # a call came and went between two samples
-                window = (began, cpu, started)
+                window = (began, ceiling, started, pids)
             elif now - window[0] >= IDLE_CPU_WINDOW_SECONDS:
                 # A window runs from before its first sample to after its last, so it covers the CPU time
                 # they read even when a sample is slow; a late or slow sample makes it longer than
-                # IDLE_CPU_WINDOW_SECONDS, and the budget grows with it.
-                elapsed, used = now - window[0], cpu - window[1]
+                # IDLE_CPU_WINDOW_SECONDS, and the budget grows with it. It starts at a sample's CPU
+                # ceiling and ends at one's floor (see TreeMeter.measure), so a child reaped during a
+                # walk cannot pass for work done in the window; each process of its start gone by its
+                # end may have added ENDING_TICKS of rounding.
+                elapsed = now - window[0]
+                used = floor - window[1] - ENDING_TICKS / _TICKS * len(window[3] - pids)
                 if used > IDLE_CPU_SECONDS * elapsed / IDLE_CPU_WINDOW_SECONDS:
                     self.checked = started
                     if self._exceed(f"its processes used {used:.1f} CPU-seconds in {elapsed:.1f} seconds with no call "
                                     f"in flight, more than {IDLE_CPU_SECONDS:g} per {IDLE_CPU_WINDOW_SECONDS:g} "
                                     "seconds: a tool left work running after its call returned", "CPULimitExceeded"):
                         return
-                window = (began, cpu, started)
+                window = (began, ceiling, started, pids)
 
     def _exceed(self, reason, kind):
         """Stop a worker that passed a limit: its calls in flight fail with reason, and the next call starts another.
