@@ -811,6 +811,66 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNotNone(first.process.poll())
         self.assertTrue(any("with no call in flight" in line for line in logs.output), logs.output)
 
+    def test_a_call_tool_from_a_retired_worker_is_an_ordinary_call_on_the_next(self):
+        class Retiring(FakeClient):  # the worker that made the call_tool is retired before the router runs it
+            worker = None
+
+            def execute(self, tool_name, args, *, tool_call_id):
+                self.worker._retire(self.worker.current)
+                return self.worker.execute(tool_name, args, tool_call_id=tool_call_id)[0]
+        client = Retiring()
+        worker = self.start(self.catalog("caller", "probe"), client=client)
+        client.worker, first = worker, worker.current
+        self.assertEqual(worker.execute("caller", {"value": "probe"}, tool_call_id="call-1")[1], 200)
+        self.assertIsNot(worker.current, first)
+        # It kept the new worker busy: as a nested call there, its CPU time would count as idle work.
+        self.assertEqual(worker.current.started, 1)
+
+    @staticmethod
+    def walk_twice_with_a_reap(reap_on, born_late):
+        """Walk a parent and its child twice; during the second walk the parent reaps the child.
+
+        Process 10 (parent 1) used 1 CPU-second and its child 11 used 3; once reaped, 11's time
+        counts in 10's. The reap comes as the walk lists 10's children (reap_on "listing") or
+        reads 10 (reap_on "read"). With born_late, 11 is born after the first walk. Returns the
+        CPU time of each walk.
+        """
+        born, reaped, reaping, last = [not born_late], [False], [False], {}
+
+        def usage(pid, memory=True, last=None):
+            if pid == 11 and (reaped[0] or not born[0]):
+                raise FileNotFoundError(pid)
+            if last is not None:
+                last[pid] = (b"start", 0, None)
+            seconds = 1 + 3 * reaped[0] if pid == 10 else 3
+            if pid == 10 and reaping[0] and reap_on == "read":
+                reaped[0] = True  # once 10 is read
+            return (1 if pid == 10 else 10), 0, seconds, None
+
+        def children(pid):
+            listed = [11] if pid == 10 and born[0] and not reaped[0] else []
+            if pid == 10 and reaping[0] and reap_on == "listing":
+                reaped[0] = True  # once listed
+            return listed
+        with patch.multiple(worker_module, _process_usage=usage, _child_pids=children,
+                            _shares_parent_memory=lambda parent, child: False, _has_children_files=True):
+            first = worker_module.tree_usage(10, 1, last=last)[1]
+            born[0] = reaping[0] = True
+            return first, worker_module.tree_usage(10, 1, last=last)[1]
+
+    def test_a_child_reaped_during_a_walk_keeps_its_cpu_time_counted(self):
+        for reap_on in ("listing", "read"):
+            for born_late in (False, True):  # a child met in the previous walk, or one born since
+                with self.subTest(reap_on=reap_on, born_late=born_late):
+                    self.assertEqual(self.walk_twice_with_a_reap(reap_on, born_late), (1 if born_late else 4, 4))
+
+    @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
+    def test_a_process_gone_after_its_cpu_time_was_read_keeps_it(self):
+        with patch.object(worker_module, "_read_memory", side_effect=FileNotFoundError("gone")):
+            parent, memory, cpu, shmem = worker_module._process_usage(os.getpid(), last={})
+        self.assertEqual((parent, memory, shmem), (os.getppid(), 0, None))
+        self.assertGreater(cpu, 0)
+
     @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_the_watchdog_samples_a_slow_tree_less_often(self):
         samples = []

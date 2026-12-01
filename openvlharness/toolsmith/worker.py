@@ -467,6 +467,8 @@ def _process_usage(pid, memory=True, last=None):
     except _NoTask:
         if last.get(pid, (None,))[0] != fields[19]:
             last[pid] = (fields[19], 0, None)
+    except OSError:  # gone since its CPU time was read: no memory, and its parent may have been read before
+        return parent, 0, ticks / _TICKS, None
     _, memory, shmem = last[pid]
     return parent, memory, ticks / _TICKS, shmem
 
@@ -675,16 +677,40 @@ def tree_usage(root, parent, *, mapped_files=False, last=None):
     every process of the worker stays a descendant of its launcher (orphans are adopted
     by the namespace's init); without isolation, a process that detaches from the worker's
     tree is not counted.
+
+    A walk lists a process's children, then reads the process, then its children, so it
+    never counts CPU time twice. A child its parent reaps before the parent is read is in
+    the parent's CPU time; one reaped after it is in neither, and the walk finds it gone.
+    When a process the walk expected is gone, the walk is made once more and the larger
+    CPU time stands.
+    """
+    first = _walk(root, parent, mapped_files, last)
+    if first is None or not first[3]:
+        return first and first[:3]
+    second = _walk(root, parent, mapped_files, last)
+    if second is None:
+        return None
+    return second[0], max(first[1], second[1]), second[2]
+
+
+def _walk(root, parent, mapped_files, last):
+    """One walk of tree_usage: (memory, CPU seconds, mapped file bytes, whether a process went missing), or None.
+
+    A process is missing when a child listed in the walk cannot be read or has another
+    parent, or when one met in the previous walk (in last) is not met in this one.
     """
     memory = cpu = mapped = 0
     excluded = False  # read once a process maps enough shmem (see _not_sandbox_shmem)
-    stack, seen = [(root, parent)], set()
+    stack, seen, missing = [(root, parent)], set(), False
+    previous = set(last or ())
     scanned = None if _children_files() else _children_map()
     while stack:
         pid, expected = stack.pop()
         if pid in seen:
             continue
         seen.add(pid)
+        # Listed before the process is read: a child reaped after the listing is in its CPU time or missing.
+        children = _child_pids(pid) if scanned is None else scanned.get(pid, [])
         # Asked before the memory is read: a vforked child that execs meanwhile has its own by then.
         own = pid == root or not _shares_parent_memory(expected, pid)
         try:
@@ -692,21 +718,22 @@ def tree_usage(root, parent, *, mapped_files=False, last=None):
         except (OSError, ValueError, IndexError):
             if pid == root:
                 return None
+            missing = True
             continue
         if actual != expected:
             if pid == root:
                 return None
+            missing = True
             continue
         cpu, memory = cpu + seconds, memory + used
         if mapped_files and shmem is not None and shmem >= SHMEM_DETAIL_BYTES:
             if excluded is False:
                 excluded = _not_sandbox_shmem()
             mapped += _file_shmem(pid, shmem, excluded)
-        children = _child_pids(pid) if scanned is None else scanned.get(pid, [])
         stack += [(child, pid) for child in children]
     for pid in set(last or ()) - seen:
         del last[pid]
-    return memory, cpu, mapped
+    return memory, cpu, mapped, missing or bool(previous - seen)
 
 
 class TreeMeter:
@@ -1219,7 +1246,7 @@ class CatalogWorker:
         self.lock = threading.Lock()
         self.start_lock = threading.Lock()
         self.workers = set()
-        self.nested = {}  # tool_call_id -> count of the call_tool calls to generated tools now forwarded
+        self.nested = {}  # (tool_call_id, worker) -> count of its call_tool calls to generated tools now forwarded
         self.closed = False
         self.tools = self.current = None
         try:
@@ -1337,17 +1364,22 @@ class CatalogWorker:
 
         A worker that stopped, or that the watchdog stopped, between being chosen and
         taking the call is replaced once; the call was not sent to it. A call whose ID is
-        that of a call_tool a worker's tool is making now is nested (see _Worker.submit).
+        that of a call_tool a tool of the same worker is making now is nested (see
+        _Worker.submit). One from a worker that has been retired or stopped since is an
+        ordinary call of the new worker, which it keeps busy for the idle-CPU rule.
         """
-        with self.lock:
-            nested = tool_call_id in self.nested
         worker = self._worker()
         try:
-            request, answer = worker.submit(tool_name, args, nested=nested)
+            request, answer = worker.submit(tool_name, args, nested=self._nested(tool_call_id, worker))
         except _WorkerGone:
             worker = self._worker()
-            request, answer = worker.submit(tool_name, args, nested=nested)
+            request, answer = worker.submit(tool_name, args, nested=self._nested(tool_call_id, worker))
         return worker, request, answer
+
+    def _nested(self, tool_call_id, worker):
+        """Whether a call with this ID is a call_tool that one of worker's own tools is making now."""
+        with self.lock:
+            return (tool_call_id, worker) in self.nested
 
     def _finish(self, worker, request, answer, outcome, tool_name, tool_call_id):
         """Turn the worker's answer into the router envelope; outcome None means the time limit passed."""
@@ -1453,9 +1485,10 @@ class CatalogWorker:
         else:
             # A call to a generated tool comes back to this object as a nested call (see _submit).
             generated = self.tools is not None and name in self.tools
+            key = (call_id, worker)
             if generated:
                 with self.lock:
-                    self.nested[call_id] = self.nested.get(call_id, 0) + 1
+                    self.nested[key] = self.nested.get(key, 0) + 1
             try:
                 reply = {"payload": self.client.execute(name, message["args"], tool_call_id=call_id)}
             except Exception as exc:
@@ -1464,9 +1497,9 @@ class CatalogWorker:
             finally:
                 if generated:
                     with self.lock:
-                        self.nested[call_id] -= 1
-                        if not self.nested[call_id]:
-                            del self.nested[call_id]
+                        self.nested[key] -= 1
+                        if not self.nested[key]:
+                            del self.nested[key]
         try:
             worker.send({"type": "reply", "id": message["id"], **reply})
         except (TypeError, ValueError) as exc:
