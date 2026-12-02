@@ -29,6 +29,7 @@ from openvlharness.toolsmith.pipeline.verification import review, run_once, scan
 
 # Gate 1 runs confined where this host allows it, as the pipeline runs it; elsewhere without isolation.
 ISOLATION = available()[0]
+PROCFS = os.path.isdir(f"/proc/{os.getpid()}")  # Gate 1 measures its runs only where there is procfs
 
 TOOL = '''import re
 
@@ -177,6 +178,8 @@ class GateTests(unittest.TestCase):
                           metadata["input_schema"]["properties"]["river"]["type"]), (None, ["river"], ["integer", "null"]))
 
     def test_gate_one_without_isolation_leaves_no_process_of_the_candidate_behind(self):
+        from openvlharness.toolsmith.pipeline import verification
+
         # A child that outlives the candidate and holds its stdout, after a timeout, an exit and an exception.
         def running(pid):
             try:
@@ -184,16 +187,13 @@ class GateTests(unittest.TestCase):
             except OSError:
                 return False
 
-        def interrupted(process, timeout=None, wait=subprocess.Popen.wait):
-            if timeout == 30 and not stopped:
-                while not (marker.exists() and marker.read_text()):
-                    time.sleep(0.05)
-                stopped.append(True)
-                raise KeyboardInterrupt
-            return wait(process, timeout)
+        def interrupted(process, timeout, meter):
+            while not (marker.exists() and marker.read_text()):
+                time.sleep(0.05)
+            raise KeyboardInterrupt
         for ending, body, budget in (("timeout", "time.sleep(600)", 5), ("exit", "pass", 60), ("exception", "time.sleep(600)", 30)):
             with self.subTest(ending=ending), tempfile.TemporaryDirectory() as directory:
-                marker, stopped = Path(directory, "pid"), []
+                marker = Path(directory, "pid")
                 os.mkfifo(Path(directory, "fifo"))
                 # The run cannot write files, so it names the child through a pipe.
                 source = ("import subprocess, time\nchild = subprocess.Popen(['sleep', '600'])\n"
@@ -204,7 +204,7 @@ class GateTests(unittest.TestCase):
                 threads, started = threading.active_count(), time.monotonic()
                 try:
                     if ending == "exception":
-                        with patch.object(subprocess.Popen, "wait", interrupted), self.assertRaises(KeyboardInterrupt):
+                        with patch.object(verification, "_wait", interrupted), self.assertRaises(KeyboardInterrupt):
                             run_once(source, budget, isolation=False)
                     else:
                         issue = run_once(source, budget, isolation=False)[1]
@@ -221,6 +221,44 @@ class GateTests(unittest.TestCase):
                 finally:
                     if not marker.exists():  # unblock the reader
                         os.close(os.open(Path(directory, "fifo"), os.O_RDWR | os.O_NONBLOCK))
+
+    @pytest.mark.skipif(not PROCFS, reason="Gate 1 measures memory through /proc, which only Linux has")
+    def test_gate_one_stops_a_candidate_whose_processes_together_hold_too_much_memory(self):
+        from openvlharness.toolsmith.pipeline import verification
+
+        # Three children of 100 MiB, each far under the per-process cap; the total is lowered to 256 MiB.
+        body = ("import os\n        children = []\n        for _ in range(3):\n"
+                "            read, write = os.pipe()\n            pid = os.fork()\n            if pid == 0:\n"
+                "                block = bytearray(100 << 20)\n                for offset in range(0, len(block), 4096):\n"
+                "                    block[offset] = 1\n                os.write(write, b'x')\n"
+                "                __import__('time').sleep(20)\n                os._exit(0)\n"
+                "            os.close(write)\n            os.read(read, 1)\n            children.append(pid)\n"
+                "        __import__('time').sleep(20)\n        return river")
+        started = time.monotonic()
+        with patch.object(verification, "MEMORY_BYTES", 256 << 20):
+            issue = run_once(tool(body=body), 60, isolation=ISOLATION)[1]
+        self.assertRegex(issue, r"^execution used [\d.]+ GiB of memory in all its processes, more than 0\.25 GiB$")
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_an_interrupted_gate_one_run_is_killed(self):
+        from openvlharness.toolsmith.pipeline import verification
+
+        # The run has a session of its own, so the terminal's Ctrl-C reaches only the pipeline.
+        started, real = [], subprocess.Popen
+
+        def recording(*args, **kwargs):
+            started.append(real(*args, **kwargs))
+            return started[-1]
+
+        def interrupted(process, timeout, meter):
+            time.sleep(1)
+            raise KeyboardInterrupt
+        self.addCleanup(lambda: [process.kill() for process in started if process.returncode is None])
+        with patch.object(subprocess, "Popen", recording), patch.object(verification, "_wait", interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            run_once(tool(body="__import__('time').sleep(60)\n        return river"), 60, isolation=ISOLATION)
+        self.assertEqual(len(started), 1)
+        self.assertIsNotNone(started[0].returncode)  # killed and reaped, not left running
 
     def test_gate_one_keeps_only_the_end_of_a_chatty_candidates_output(self):
         from openvlharness.toolsmith.pipeline import verification
