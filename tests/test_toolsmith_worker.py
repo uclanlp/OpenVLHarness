@@ -136,6 +136,13 @@ BODIES = {
         channel.send({"type": "result", "id": "q" * (1 << 20), "ok": True, "result": None, "meta": {}})
         time.sleep(5)
         return "sent\"""",
+    "halfway": """        import gc
+        channel = next(item for item in gc.get_objects() if type(item).__name__ == "_Channel")
+        with channel.lock:  # as a large result is being written when the watchdog stops the worker
+            channel.writer.write(b'{"type": "result", "id": 1, "ok": true, "result": "' + b"x" * 100000)
+            channel.writer.flush()
+            time.sleep(30)
+        return "never\"""",
     "napper": """        time.sleep(float(value))
         return "rested\"""",
     "sneaky": """        import threading
@@ -764,6 +771,24 @@ class WorkerTests(unittest.TestCase):
                          (_build_success_payload("echo", "call-3", 2, {}), 200))
         self.assertIsNot(worker.current, first)
         self.assertIsNotNone(first.process.poll())
+
+    def test_a_limit_stop_that_cuts_a_message_off_reports_the_limit(self):
+        worker = self.start(self.catalog("halfway", "echo"))
+        first, results = worker.current, []
+        caller = threading.Thread(target=lambda: results.append(worker.execute("halfway", {}, tool_call_id="call-1")))
+        caller.start()
+        deadline = time.monotonic() + 10
+        while not first.calls and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(1)  # the tool has written half its message
+        with self.assertLogs("openvlharness.toolsmith.worker", "WARNING") as logs:
+            first._exceed("its processes used too much memory", "MemoryLimitExceeded")
+            caller.join(30)
+        (payload, status), = results
+        self.assertEqual((status, payload["error"]["detail"]["exception_type"]), (500, "MemoryLimitExceeded"), payload)
+        self.assertIn("its processes used too much memory", payload["error"]["message"])
+        self.assertFalse(any("invalid message" in line for line in logs.output), logs.output)
+        self.assertEqual(worker.execute("echo", {"value": "ab"}, tool_call_id="call-2")[1], 200)
 
     def test_a_protocol_error_repeats_little_of_what_the_worker_sent(self):
         worker = self.start(self.catalog("flooder", "echo"))

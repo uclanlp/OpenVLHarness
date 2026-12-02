@@ -1,6 +1,9 @@
 """Linux-namespace confinement of Gate 1 runs and of the generated-tool worker, offline."""
+import ctypes
+import errno
 import json
 import os
+import random
 import resource
 import socket
 import subprocess
@@ -486,58 +489,58 @@ class OverlayFallbackTests(unittest.TestCase):
 
 class SysVTests(unittest.TestCase):
     @needs_isolation
-    @unittest.skipIf(isolation._release() < isolation.IPC_SYSCTL_KERNEL if sys.platform == "linux" else True,
-                     "a user namespace cannot set SysV limits before Linux 5.19")
-    @unittest.skipUnless(os.path.exists("/proc/sys/kernel/shmmni"), "a kernel without SysV IPC")
-    def test_the_sandbox_gets_no_shared_memory_segment(self):
+    @unittest.skipUnless(os.path.isdir("/proc/sysvipc"), "a kernel without SysV IPC")
+    def test_the_sandboxs_sysv_shared_memory_is_its_own(self):
+        key = random.randrange(1 << 20, 1 << 30)
         code = ("import ctypes\nlibc = ctypes.CDLL(None, use_errno=True)\n"
-                "print(libc.shmget(0, 4096, 0o1600), ctypes.get_errno())\n")
+                f"print(libc.shmget({key}, 4096, 0o1600), ctypes.get_errno())\n")  # IPC_CREAT | 0600
         with tempfile.TemporaryDirectory(prefix="openvlharness-") as root:
             spec = {"root": root, "read": isolation.system_paths(), "tmp": ["/tmp"], "cwd": "/tmp"}
             done = subprocess.run(isolation.command(spec, [sys.executable, "-c", code]), capture_output=True, text=True,
                                   timeout=60, check=False,
                                   env={"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(PACKAGE_ROOT)})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stdout.split()[0], "-1", done.stdout)
+        self.assertGreaterEqual(int(done.stdout.split()[0]), 0, done.stdout)  # the sandbox made a segment
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.assertEqual((libc.shmget(key, 0, 0), ctypes.get_errno()), (-1, errno.ENOENT))  # not the host's
+
+    @needs_isolation
+    def test_the_sandbox_starts_where_the_kernel_keeps_ipc_limits_from_it(self):
+        # From Linux 5.19 the SysV limits belong to the IPC namespace, but only the root of its user
+        # namespace may set them, which the sandbox does not map: launching must not depend on them.
+        launcher = ("import json, sys\nfrom openvlharness.toolsmith import isolation\n"
+                    "isolation._release = lambda: (6, 8)\n"
+                    "isolation.launch(json.loads(sys.argv[1]), sys.argv[2:])\n")
+        with tempfile.TemporaryDirectory(prefix="openvlharness-") as root:
+            spec = {"root": root, "read": isolation.system_paths(), "tmp": ["/tmp"], "cwd": "/tmp"}
+            done = subprocess.run([sys.executable, "-c", launcher, json.dumps(spec), sys.executable, "-c",
+                                   "print('started')"], capture_output=True, text=True, timeout=60, check=False,
+                                  env={"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(PACKAGE_ROOT)})
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "started"), done.stderr)
 
 
-class SysVLimitTests(unittest.TestCase):
-    """Which sysctls the launcher writes, and which failures end the launch (the kernel is mocked)."""
+class NamespaceLimitTests(unittest.TestCase):
+    """Which sysctls the launcher writes (the kernel is mocked)."""
 
-    def run_limits(self, release, refused):
+    def test_only_nested_user_namespaces_are_refused_through_sysctls(self):
         written = {}
 
-        def fake_open(path, mode="r"):
-            if str(path).startswith("/proc/sys/kernel/") and refused:
-                raise PermissionError(13, "Permission denied") if refused is True else refused
+        class Sink:
+            def __init__(self, path):
+                self.path = path
 
-            class Sink:
-                def __enter__(self):
-                    return self
+            def __enter__(self):
+                return self
 
-                def __exit__(self, *args):
-                    return False
+            def __exit__(self, *args):
+                return False
 
-                def write(self, value):
-                    written[str(path)] = value
-            return Sink()
-        with patch("builtins.open", fake_open), patch.object(isolation, "_release", lambda: release), \
-                patch.object(isolation.resource, "setrlimit"):
-            isolation._limit_namespace()
-        return written
-
-    def test_every_sysv_limit_is_written_to_its_sysctl(self):
-        written = self.run_limits((6, 8), refused=False)
-        self.assertEqual({name: written[f"/proc/sys/{name}"] for name in isolation.IPC_LIMITS}, isolation.IPC_LIMITS)
-        self.assertEqual(written["/proc/sys/user/max_user_namespaces"], "0")
-
-    def test_a_kernel_that_allows_the_limits_but_refuses_them_fails_the_launch(self):
-        with self.assertRaisesRegex(OSError, "cannot refuse SysV IPC"):
-            self.run_limits((6, 8), refused=True)
-
-    def test_a_kernel_without_sysv_ipc_has_nothing_to_refuse(self):
-        missing = FileNotFoundError(2, "No such file or directory")  # CONFIG_SYSVIPC=n: no kernel/shm* sysctls
-        self.assertEqual(self.run_limits((6, 8), refused=missing), {"/proc/sys/user/max_user_namespaces": "0"})
-
-    def test_older_kernels_keep_the_hosts_limits(self):
-        self.assertEqual(self.run_limits((5, 15), refused=True), {"/proc/sys/user/max_user_namespaces": "0"})
+            def write(self, value):
+                written[self.path] = value
+        for release in ((5, 15), (6, 8)):
+            written.clear()
+            with self.subTest(release=release), patch("builtins.open", lambda path, mode="r": Sink(str(path))), \
+                    patch.object(isolation, "_release", lambda release=release: release), \
+                    patch.object(isolation.resource, "setrlimit"):
+                isolation._limit_namespace()
+                self.assertEqual(written, {"/proc/sys/user/max_user_namespaces": "0"})

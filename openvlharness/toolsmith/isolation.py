@@ -15,8 +15,8 @@ private writable layer that disappears with the namespace (all overlays share on
 layer_bytes, 1 GiB by default). The host
 filesystem is detached, the command starts without capabilities, cannot gain privileges
 or create nested user namespaces, runs at most PROCESSES processes and threads (Linux
-5.14 and later), has no SysV shared memory, message queues or semaphores (Linux 5.19 and
-later, see IPC_LIMITS), and everything in the namespace dies with the launcher. Here memory
+5.14 and later), has SysV IPC of its own (an IPC namespace), and everything in the namespace
+dies with the launcher. Here memory
 is capped per process only (see worker.limit_resources); the router's watchdog adds up the
 memory of all the processes and of the private tmpfs mounts, and checks their CPU time
 between calls. Those limits stop runaway tools; they are not hard limits against code
@@ -62,12 +62,6 @@ LOCKED = tuple((getattr(os, name), flag) for name, flag in (
     ("ST_NOSUID", MS_NOSUID), ("ST_NODEV", MS_NODEV), ("ST_NOEXEC", MS_NOEXEC), ("ST_NOATIME", MS_NOATIME),
     ("ST_NODIRATIME", MS_NODIRATIME), ("ST_RELATIME", MS_RELATIME)) if hasattr(os, name))
 _probe = None
-# SysV IPC limits of the command's own IPC namespace: no shared memory segments, message queues
-# or semaphore sets, whose memory no process's address space counts. Linux lets a user namespace
-# set them from 5.19 (IPC_SYSCTL_KERNEL); earlier kernels keep the host's defaults there.
-IPC_LIMITS = {"kernel/shmmni": "0", "kernel/shmmax": "0", "kernel/shmall": "0", "kernel/msgmni": "0",
-              "kernel/sem": "0 0 0 0"}
-IPC_SYSCTL_KERNEL = (5, 19)
 
 
 def _libc():
@@ -291,37 +285,24 @@ def _loopback_up():
 
 
 def _limit_namespace():
-    """Refuse nested user namespaces and SysV IPC, and cap the namespace's processes, while it holds capabilities.
+    """Refuse nested user namespaces and cap the namespace's processes, while it holds capabilities.
 
     A nested user namespace would give the command capabilities again, to mount an
     uncapped tmpfs or look under a mask, so a kernel that does not let the namespace
-    refuse them fails the launch like any other setup step. SysV shared memory holds
-    memory that no process maps (see IPC_LIMITS); a kernel that lets the namespace set
-    the limits (5.19 and later) and refuses fails the launch too, while one built without
-    SysV IPC (no such sysctl) has nothing to refuse. The process cap needs
+    refuse them fails the launch like any other setup step. The process cap needs
     per-namespace counting (Linux 5.14); earlier kernels count every process of the uid.
+    The SysV IPC limits (kernel/shm*, msgmni, sem) stay as they are: the kernel lets only
+    the root of the namespace's user namespace set them, a uid this sandbox does not map.
 
     Raises:
-        OSError: user.max_user_namespaces cannot be set to 0 in the namespace, or the
-            IPC limits cannot be set on a kernel that allows it.
+        OSError: user.max_user_namespaces cannot be set to 0 in the namespace.
     """
     try:
         with open("/proc/sys/user/max_user_namespaces", "w") as stream:
             stream.write("0")
     except OSError as exc:
         raise OSError(exc.errno, f"cannot refuse nested user namespaces ({exc.strerror})") from exc
-    release = _release()
-    for name, value in IPC_LIMITS.items():
-        try:
-            with open(f"/proc/sys/{name}", "w") as stream:
-                stream.write(value)
-        except FileNotFoundError:
-            continue  # a kernel without SysV IPC (CONFIG_SYSVIPC) has nothing to refuse
-        except OSError as exc:
-            if release >= IPC_SYSCTL_KERNEL:
-                raise OSError(exc.errno, f"cannot refuse SysV IPC: {name} ({exc.strerror})") from exc
-            break  # the kernel keeps them read-only here
-    if release >= (5, 14):
+    if _release() >= (5, 14):
         resource.setrlimit(resource.RLIMIT_NPROC, (PROCESSES, PROCESSES))
 
 

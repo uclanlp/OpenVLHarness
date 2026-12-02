@@ -1031,7 +1031,8 @@ class _Worker:
                 self._handle(message)
         except Exception as exc:
             reason = f"the worker sent an invalid message ({type(exc).__name__}: {brief(_text(exc))})"
-            logger.error("ToolSmith worker %s: %s", self.process.pid, reason)
+            if not self.exceeded:  # the watchdog's kill can cut off a message the worker was writing
+                logger.error("ToolSmith worker %s: %s", self.process.pid, reason)
         if reason is None:
             # The isolation launcher outlives the worker briefly while it cleans up; keep its exit status.
             try:
@@ -1045,7 +1046,7 @@ class _Worker:
         with self.lock:
             self.stopped = True
             kind = "WorkerError"
-            if reason is None and self.exceeded:
+            if self.exceeded:
                 reason, kind = self.exceeded  # the watchdog stopped it: say which limit it passed
             self.reason = reason or _exit_reason(returncode)
             calls, self.calls = self.calls, {}

@@ -569,8 +569,8 @@ pipeline's worker is confined by the pipeline's own `isolation` setting instead 
   local image host (`IMAGE_UPLOAD_PROVIDER=local`) it can also write the upload directory,
   which that host serves. It has private temporary directories of at most 1 GiB each, and
   sees no other host files and no other processes. It cannot create nested user
-  namespaces; on Linux 5.14 and later it runs at most 4,096 processes and threads, and on
-  Linux 5.19 and later it has no SysV shared memory, message queues or semaphores.
+  namespaces, and on Linux 5.14 and later it runs at most 4,096 processes and threads. Its
+  SysV shared memory, message queues and semaphores are its own, and end with it.
 
 **Network.** A confined worker has a network namespace of its own with only loopback: no
 interface, port or abstract UNIX socket of the host reaches it, and `/proc/net` lists only
@@ -669,7 +669,7 @@ what a candidate can express; the namespaces are what keep it from the host.
   measurements, a spike can reach the address-space cap in each of the worker's processes.
   Among the memory that is not counted are shared memory (memfd or shared anonymous) whose
   pages no process currently has mapped in (with `write_files`, each memfd file is capped at
-  `worker.memory_gib`), SysV shared memory that a tool holds detached before Linux 5.19,
+  `worker.memory_gib`), SysV shared memory that no process has attached,
   what the kernel holds for a tool, such as data queued in its sockets and pipes, and files
   it writes to the host's upload directory (with `write_files` and the local image host).
   Where `kcmp` is refused, a forked child less than a second old, whose parent has a thread
