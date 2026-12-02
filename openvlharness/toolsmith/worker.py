@@ -8,7 +8,7 @@ starts in a private directory, and runs with its address space capped and, unles
 toolsmith.worker.write_files is set, without file writes. On Linux a watchdog in the router
 measures the worker's processes every WATCH_SECONDS and stops the worker when they use more
 memory together than toolsmith.worker.memory_gib, or burn more than IDLE_CPU_SECONDS of CPU
-in a window with no call in flight. With toolsmith.worker.isolation
+in each of IDLE_CPU_WINDOWS windows in a row with no call in flight. With toolsmith.worker.isolation
 (the default) it runs confined by Linux namespaces (see isolation): it sees only the
 interpreter, the packages, the catalog copy and the model caches, read-only (with
 write_files, the caches take writes in a private layer), and none of the router's other
@@ -85,12 +85,16 @@ WATCH_SECONDS = 0.5  # how often the router measures the processes of each worke
 WATCH_BACKOFF = 10
 WATCH_MAX_SECONDS = 5
 # Work a tool leaves running after its call returns: when no call has been in flight for a whole
-# window, the worker's processes may use at most IDLE_CPU_SECONDS of CPU time in it, or the worker
-# is stopped; a window that a late sample makes longer gets a budget in proportion. A window starts
-# IDLE_SETTLE_SECONDS after the last call ended, once the thread pools of numerical libraries have
-# stopped spinning.
+# window, the worker's processes may use at most IDLE_CPU_SECONDS of CPU time in it; a window that
+# a late sample makes longer gets a budget in proportion. A worker whose processes use more in
+# IDLE_CPU_WINDOWS windows in a row is stopped. The CPU time of a process tree is read process by
+# process while processes start, end and change parents, so one sample can come out short and make
+# one window look busy; it cannot make the next one look busy too, and work left running does.
+# A window starts IDLE_SETTLE_SECONDS after the last call ended, once the thread pools of numerical
+# libraries have stopped spinning.
 IDLE_CPU_WINDOW_SECONDS = 10
 IDLE_CPU_SECONDS = 2
+IDLE_CPU_WINDOWS = 2
 IDLE_SETTLE_SECONDS = 1
 # /proc gives each of a process's four CPU times in clock ticks, rounded down; when the process
 # ends, its exact times join its reaper's, which can show up to this many ticks more in all.
@@ -1061,12 +1065,13 @@ class _Worker:
 
         The memory limit holds for the launcher and all its descendants together, with what
         the sandbox's own memory-backed file systems hold (see TreeMeter); the CPU limit
-        applies only to a whole IDLE_CPU_WINDOW_SECONDS window with no call in flight but
-        nested ones, which catches threads or processes that a call left running. A sample
+        applies only to whole IDLE_CPU_WINDOW_SECONDS windows with no call in flight but
+        nested ones, IDLE_CPU_WINDOWS of them in a row, which catches threads or processes
+        that a call left running. A sample
         that takes long (thousands of processes) spaces out the next ones (WATCH_BACKOFF):
         for very large trees the wait between samples reaches WATCH_MAX_SECONDS.
         """
-        window, wait = None, WATCH_SECONDS
+        window, wait, over = None, WATCH_SECONDS, 0  # over: windows in a row past the budget
         while not self.ended.wait(wait):
             began = time.monotonic()
             usage = self.meter.measure()
@@ -1087,9 +1092,9 @@ class _Worker:
                 settled = idle and began - self.quiet_since >= IDLE_SETTLE_SECONDS
                 started = self.started
             if not settled:
-                window = None
+                window, over = None, 0
             elif window is None or window[2] != started:  # a call came and went between two samples
-                window = (began, ceiling, started, pids)
+                window, over = (began, ceiling, started, pids), 0
             elif now - window[0] >= IDLE_CPU_WINDOW_SECONDS:
                 # A window runs from before its first sample to after its last, so it covers the CPU time
                 # they read even when a sample is slow; a late or slow sample makes it longer than
@@ -1099,11 +1104,13 @@ class _Worker:
                 # end may have added ENDING_TICKS of rounding.
                 elapsed = now - window[0]
                 used = floor - window[1] - ENDING_TICKS / _TICKS * len(window[3] - pids)
-                if used > IDLE_CPU_SECONDS * elapsed / IDLE_CPU_WINDOW_SECONDS:
+                over = over + 1 if used > IDLE_CPU_SECONDS * elapsed / IDLE_CPU_WINDOW_SECONDS else 0
+                if over >= IDLE_CPU_WINDOWS:
                     self.checked = started
                     if self._exceed(f"its processes used {used:.1f} CPU-seconds in {elapsed:.1f} seconds with no call "
                                     f"in flight, more than {IDLE_CPU_SECONDS:g} per {IDLE_CPU_WINDOW_SECONDS:g} "
-                                    "seconds: a tool left work running after its call returned", "CPULimitExceeded"):
+                                    f"seconds, in {over} windows in a row: a tool left work running after its call "
+                                    "returned", "CPULimitExceeded"):
                         return
                 window = (began, ceiling, started, pids)
 

@@ -639,12 +639,15 @@ once, and so does the memory a child shares with its parent after `vfork` or
 router sums resident set sizes instead, which count memory that processes share after
 `fork` once in each of them. Each process's address space is capped at
 `worker.memory_gib` as well. Between calls, a worker whose processes use more than 2
-CPU-seconds in 10 seconds with no call in flight, as a thread or process that a tool left
-running does, is stopped the same way (`CPULimitExceeded`); calls that the worker's own
-tools make through `call_tool` do not count as calls in flight. A call's CPU time is
-bounded only by `worker.timeout_seconds`, so one call can use every core of the host for
-that long. Measuring a worker with thousands of processes takes long (about a second for
-2,000), and the next measurement then waits ten times as long, about a tenth of a core,
+CPU-seconds in each of two 10-second windows in a row with no call in flight, as a thread
+or process that a tool left running does, is stopped the same way (`CPULimitExceeded`).
+The router reads a worker's CPU time process by process while processes start and end, so
+one reading can come out short and make one window look busy, but not two in a row;
+work left running keeps both busy. Calls that the worker's own tools make through
+`call_tool` do not count as calls in flight. A call's CPU time is bounded only by
+`worker.timeout_seconds`, so one call can use every core of the host for that long.
+Measuring a worker with thousands of processes takes long (about a second for 2,000), and
+the next measurement then waits ten times as long, about a tenth of a core,
 but at most 5 seconds. So for very large process trees the interval between measurements
 can reach 5 seconds plus the measurement itself, and the router spends a larger share of a
 core on them.
@@ -817,9 +820,10 @@ flight failed, and the next call starts a new worker. Raise `worker.memory_gib`,
 the tool hold less, for example by deleting its temporary files when it is done with them.
 
 **The router logs "a tool left work running after its call returned".** A thread or process
-that a tool started kept using CPU with no call in flight (more than 2 CPU-seconds in 10
-seconds), and the router stopped the worker (`CPULimitExceeded`); the next call starts a
-new one. Stop background threads and child processes before `execute` returns.
+that a tool started kept using CPU with no call in flight (more than 2 CPU-seconds in each
+of two 10-second windows in a row), and the router stopped the worker (`CPULimitExceeded`);
+the next call starts a new one. Stop background threads and child processes before
+`execute` returns.
 
 **A tool fails for lack of a credential.** At startup, the router logs "Generated tools run
 without these router environment variables: ...". Add the variables your tools read to

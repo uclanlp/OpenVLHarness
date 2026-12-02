@@ -937,8 +937,12 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(self.watch_idle(worker_module.TreeMeter(10).measure, gaps=(5, 6)), [])
 
     @staticmethod
-    def watch_idle(measure, gaps):
-        """Run the watchdog over a settled, idle worker: one sample, then one after each gap; return what it stopped."""
+    def watch_idle(measure, gaps, windows=1, quiet_since=0.0):
+        """Run the watchdog over a worker: one sample at 100, then one after each gap; return what it stopped.
+
+        A call is in flight until quiet_since, and none after it. windows is IDLE_CPU_WINDOWS for
+        the run: 1 judges each window alone.
+        """
         clock, waits, exceeded = [100.0], [], []
 
         def wait(seconds):
@@ -949,11 +953,47 @@ class WorkerTests(unittest.TestCase):
         worker = SimpleNamespace(
             ended=SimpleNamespace(wait=wait), meter=SimpleNamespace(measure=measure),
             owner=SimpleNamespace(memory_limit=None), lock=threading.Lock(), started=0, checked=None,
-            ready=SimpleNamespace(done=lambda: True), _busy=lambda: False, retiring=False, stopped=False,
-            quiet_since=0.0, _exceed=lambda reason, kind: exceeded.append((reason, kind)) or True)
-        with patch.object(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            ready=SimpleNamespace(done=lambda: True), _busy=lambda: clock[0] < quiet_since, retiring=False,
+            stopped=False, quiet_since=quiet_since,
+            _exceed=lambda reason, kind: exceeded.append((reason, kind)) or True)
+        with patch.object(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(worker_module, "IDLE_CPU_WINDOWS", windows):
             worker_module._Worker._watch(worker)
         return exceeded
+
+    def test_only_windows_in_a_row_past_the_budget_stop_an_idle_worker(self):
+        # 3 CPU-seconds in 11 is past the budget of 2.2. Past, within, past, past: the fourth window stops it.
+        samples = iter([(0, value, value, frozenset()) for value in (5.0, 8.0, 8.5, 11.5, 14.5)])
+        (reason, kind), = self.watch_idle(lambda: next(samples), gaps=(11, 11, 11, 11), windows=2)
+        self.assertEqual(kind, "CPULimitExceeded")
+        self.assertIn("used 3.0 CPU-seconds in 11.0 seconds", reason)
+        self.assertIn("in 2 windows in a row", reason)
+        samples = iter([(0, value, value, frozenset()) for value in (5.0, 8.0, 8.5, 11.5)])
+        self.assertEqual(self.watch_idle(lambda: next(samples), gaps=(11, 11, 11), windows=2), [])
+
+    def test_a_grandchild_adopted_during_the_opening_walk_does_not_stop_an_idle_worker(self):
+        # 10 (1 CPU-second) has a child 11 (1). During a call 11 starts 12, which uses 3 CPU-seconds
+        # and sleeps. In the first sample once the call has ended, 11 exits right after the walk has
+        # listed 10's children: 10 reaps 11 and adopts 12, which neither count of that sample meets.
+        # The window after it sees 12's 3 CPU-seconds appear; the one after that sees nothing.
+        def tree():
+            walks, exited = [0], [False]
+
+            def children(pid):
+                if pid == 10:
+                    walks[0] += 1
+                    if walks[0] == 2:
+                        exited[0] = True  # once listed
+                    return [11] if walks[0] <= 2 else [12]
+                return [12] if pid == 11 and walks[0] >= 2 and not exited[0] else []
+            return self.fake_tree(lambda pid: {10: 1 + exited[0], 11: None if exited[0] else 1,
+                                               12: 3 if walks[0] >= 2 else None}[pid],
+                                  children, parent=lambda pid: 10 if pid == 11 or exited[0] else 11)
+        for windows, stopped in ((2, False), (1, True)):  # the rule, and one window judged alone
+            with self.subTest(windows=windows), tree():
+                exceeded = self.watch_idle(worker_module.TreeMeter(10).measure, gaps=(5, 11, 11), windows=windows,
+                                           quiet_since=103)
+                self.assertEqual([kind for _, kind in exceeded], ["CPULimitExceeded"] if stopped else [])
 
     @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
     def test_a_process_gone_after_its_cpu_time_was_read_keeps_it(self):
@@ -996,7 +1036,7 @@ class WorkerTests(unittest.TestCase):
 
     @staticmethod
     def watch_one_window(cpu, gap, stall=0, call_ends=None):
-        """Run the watchdog over an idle worker for one window and return what it found exceeded.
+        """Run the watchdog over an idle worker for one window, judged alone, and return what it found exceeded.
 
         The first sample reads the CPU time, then takes stall seconds more, during which a call
         that was running ends at call_ends, if given; the second sample comes gap seconds after
@@ -1023,7 +1063,8 @@ class WorkerTests(unittest.TestCase):
             owner=SimpleNamespace(memory_limit=None), lock=threading.Lock(), started=0, checked=None,
             ready=SimpleNamespace(done=lambda: True), _busy=lambda: False, retiring=False, stopped=False,
             quiet_since=0.0, _exceed=lambda reason, kind: exceeded.append((reason, kind)) or True)
-        with patch.object(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+        with patch.object(worker_module, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(worker_module, "IDLE_CPU_WINDOWS", 1):
             worker_module._Worker._watch(worker)
         return exceeded
 
@@ -1342,7 +1383,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(worker_module.tree_usage(parent.pid, parent.pid))  # its parent is not the one given
 
     @pytest.mark.skipif(not PROCFS, reason="the watchdog reads /proc, which only Linux has")
-    def test_work_left_running_after_a_call_stops_the_worker_within_about_one_window(self):
+    def test_work_left_running_after_a_call_stops_the_worker_within_about_two_windows(self):
         # The thresholds are module constants; small ones keep the test short.
         worker = self.start(self.catalog("burner", "echo"))
         with patch.multiple(worker_module, IDLE_CPU_WINDOW_SECONDS=2, IDLE_CPU_SECONDS=0.5, IDLE_SETTLE_SECONDS=0.5):
@@ -1357,7 +1398,7 @@ class WorkerTests(unittest.TestCase):
                 while first.process.poll() is None and time.monotonic() - returned < 15:
                     time.sleep(0.1)
             self.assertIsNotNone(first.process.poll())
-            self.assertLess(time.monotonic() - returned, 0.5 + 2 + 1.5)  # settling, one window, two samples
+            self.assertLess(time.monotonic() - returned, 0.5 + 2 * 2 + 1.5)  # settling, two windows, two samples
             stopped = r"CPU-seconds in \d+\.\d seconds with no call in flight, more than 0\.5 per 2 seconds"
             self.assertTrue(any(re.search(stopped, line) for line in logs.output), logs.output)
             self.assertEqual(worker.execute("echo", {"value": "ab"}, tool_call_id="call-3"),
