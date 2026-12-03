@@ -296,7 +296,7 @@ Each role is a model entry like those under `services.models` in the agent prese
 and optional settings such as `timeout` and `retry`. The paper used GPT-5 for all three.
 
 OpenAI shuts down `gpt-5` and `gpt-5-2025-08-07` on 2026-12-11. After that date, set the
-alias of the three roles to `gpt-6.1-sol`, the replacement OpenAI recommends, or another
+alias of the three roles to `gpt-6.2-sol`, the replacement OpenAI recommends, or another
 registered model. In the configuration above, the critic and the analyst reuse the
 generator's entry, so one line changes all three. Results may then differ from the paper's.
 

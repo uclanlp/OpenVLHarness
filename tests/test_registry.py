@@ -66,6 +66,12 @@ class RegistryTests(unittest.TestCase):
                     adapter = ModelAdapter({"alias": alias, "base": "https://fixture.invalid", "reasoning_effort": "high"})
                     self.assertEqual(adapter.payload([])["reasoning"], {"effort": "high"})
 
+    def test_current_openai_models_are_registered(self):
+        for alias in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol"):
+            with self.subTest(alias=alias):
+                self.assertEqual(REGISTRY[alias]["model_id"], alias)
+                self.assertEqual(REGISTRY[alias]["adapter"], "responses")
+
     def test_openai_service_tier_is_sent_and_validated(self):
         adapter = ModelAdapter({"alias": "gpt-6-astra", "base": "https://fixture.invalid", "service_tier": "flex"})
         self.assertEqual(adapter.payload([])["service_tier"], "flex")

@@ -1,7 +1,7 @@
 # Tool generation with the paper's settings. The agent configuration's
 # toolsmith.catalog is the catalog that grows.
 # The paper's generator is gpt-5-2025-08-07. OpenAI shuts down gpt-5 and gpt-5-2025-08-07
-# on 2026-12-11; the replacement it recommends, gpt-6.1-sol, is in the model registry.
+# on 2026-12-11; the replacement it recommends, gpt-6.2-sol, is in the model registry.
 pipeline_config_version: paper_v1
 agent: configs/agent/qwen3_8b_toolsmith.yaml
 models:

@@ -34,24 +34,31 @@ family:
 | Family | Aliases | Start from |
 | --- | --- | --- |
 | Qwen3-VL Instruct | `qwen3-vl-2b-instruct`, `qwen3-vl-4b-instruct`, `qwen3-vl-8b-instruct`, `qwen3-vl-32b-instruct`, `qwen3-vl-30b-a3b-instruct`, `qwen3-vl-235b-a22b-instruct`, and each with an `-fp8` suffix for the official FP8 builds | `qwen3_8b_paper.yaml` |
-| OpenAI GPT | `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.2`, `gpt-5.2-pro`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-6-luna`, `gpt-6-sol`, `gpt-6-astra`, `gpt-6.1-sol`, and the paper's snapshot `gpt-5-2025-08-07` | `gpt6_luna_paper.yaml` |
+| OpenAI GPT | `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.2`, `gpt-5.2-pro`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-6-luna`, `gpt-6-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, and the paper's snapshot `gpt-5-2025-08-07` | `gpt6_luna_paper.yaml` |
 | Kimi | `kimi-k3` | `kimi_k3_paper.yaml` |
 
 To use one, copy the family's preset and change the orchestrator's `alias`; leave
 the auxiliary model on `qwen3-vl-8b-instruct`:
 
 ```bash
-sed 's/alias: gpt-6-luna/alias: gpt-6.1-sol/' configs/agent/gpt6_luna_paper.yaml > configs/agent/gpt61_sol.yaml
+sed 's/alias: gpt-6-luna/alias: gpt-6.2-sol/' configs/agent/gpt6_luna_paper.yaml > configs/agent/gpt62_sol.yaml
 ```
 
 Options outside the family's list (for example `top_k` on a GPT model) fail when
 the configuration loads. For the GPT models, keep `reasoning_effort` set: GPT-5.1,
-5.2 and 5.4 default to no reasoning, and GPT-6 Astra and GPT-6.1 Sol reject
-`none`. The `-pro` variants cost far more per token. `gpt-5-pro` is not registered
-because it accepts only `high` effort, while the coding generator requests
-`medium`. OpenAI lists `gpt-5`, `gpt-5-mini`, `gpt-5-nano` and the
-`gpt-5-2025-08-07` snapshot (used by `gpt5_paper.yaml`) for shutdown on December
-11, 2026, and `gpt-5.1` and `gpt-5.4-nano` on April 1, 2027; see OpenAI's
+5.2 and 5.4 default to no reasoning, and GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Sol
+and GPT-6.2 Astra reject `none`. GPT-6.2 Sol and Astra also reject
+`service_tier: flex`. The `-pro` variants cost far more per token. `gpt-5-pro` is
+not registered because it accepts only `high` effort, while the coding generator
+requests `medium`. OpenAI's domain and trusted-access configurations (the
+`-healthcare` and `-law` variants, `gpt-6-cyber`, `gpt-6-rosalind`) are not
+registered.
+
+OpenAI shuts down `gpt-5` and the `gpt-5-2025-08-07` snapshot (used by
+`gpt5_paper.yaml`) on December 11, 2026, and recommends `gpt-6.2-sol` in their place;
+`gpt-5-mini` and `gpt-5-nano` shut down the same day, with `gpt-6.1-terra` and
+`gpt-6-luna` as replacements. `gpt-5.1` (replacement `gpt-6.2-sol`) and
+`gpt-5.4-nano` (replacement `gpt-6-luna`) follow on April 1, 2027. See OpenAI's
 [deprecations page](https://developers.openai.com/api/docs/deprecations).
 
 The paper ran the six preset models and Qwen2.5-VL-7B-Instruct, which is not

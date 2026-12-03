@@ -170,7 +170,7 @@ The paper's Qwen2.5-VL-7B-Instruct results, compared with training-based harness
 in its appendix, used a separate configuration that this release does not include.
 
 The registry also covers every Qwen3-VL Instruct size (2B to 235B-A22B, with FP8
-builds) and OpenAI's GPT-5 to GPT-6.1 models; to use one, copy its family's
+builds) and OpenAI's GPT-5 to GPT-6.2 models; to use one, copy its family's
 preset and change one line ([other registered models](docs/models.md#other-registered-models)).
 
 ### 2. Prepare models and tools
