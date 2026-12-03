@@ -433,9 +433,11 @@ class ModelAdapter:
         if self.protocol == "chat_completions":
             message = {"role": "assistant", "content": original.get("content") or "",
                        "tool_calls": [call["assistant_tool_call"] for call in calls]}
-            # Future registered Chat profiles may require native reasoning fields.
-            if original.get("reasoning_content") is not None:
-                message["reasoning_content"] = original["reasoning_content"]
+            # Reasoning models get their reasoning back on tool-call turns: Moonshot returns
+            # and reads reasoning_content, vLLM returns and reads reasoning.
+            for field in ("reasoning_content", "reasoning"):
+                if original.get(field) is not None:
+                    message[field] = original[field]
             messages.append(message)
         else:
             messages.extend(call["function_call_item"] for call in calls)
@@ -743,9 +745,14 @@ class ModelAdapter:
 
     @staticmethod
     def _sanitize_msgs_for_template(msgs):
-        """Replace image_url content items with [image] placeholder for chat template."""
+        """Replace image_url content items with [image] placeholder for chat template.
+
+        vLLM's reasoning field is renamed reasoning_content, the name chat templates read.
+        """
         sanitized = cp.deepcopy(msgs)
         for msg in sanitized:
+            if msg.get("reasoning") is not None and msg.get("reasoning_content") is None:
+                msg["reasoning_content"] = msg.pop("reasoning")
             content = msg.get("content")
             if isinstance(content, list):
                 msg["content"] = [
