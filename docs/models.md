@@ -64,7 +64,9 @@ OpenAI shuts down `gpt-5` and the `gpt-5-2025-08-07` snapshot (used by
 The paper ran the six preset models and Qwen2.5-VL-7B-Instruct, which is not
 registered; the other aliases are registered from the providers' published model
 IDs and checked offline (request construction and configuration loading), not
-benchmarked. To add a model outside these families,
+benchmarked. Every registered OpenAI alias also completed a live two-turn request
+on December 3, 2026: an image and one function tool, a tool call, then an image
+tool result and a tagged final answer. To add a model outside these families,
 register its served ID, API protocol, prompt bundle and supported options in the
 registry.
 
