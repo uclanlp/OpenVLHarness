@@ -172,6 +172,8 @@ in its appendix, used a separate configuration that this release does not includ
 The registry also covers every Qwen3-VL Instruct size (2B to 235B-A22B, with FP8
 builds) and OpenAI's GPT-5 to GPT-6.2 models; to use one, copy its family's
 preset and change one line ([other registered models](docs/models.md#other-registered-models)).
+Qwen3.5 (0.8B to 397B-A17B), Qwen3.8-27B, Qwen4-35B-A3B and Kimi K3.1 Pro have presets
+of their own ([other presets](docs/models.md#other-presets)).
 
 ### 2. Prepare models and tools
 

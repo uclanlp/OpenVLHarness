@@ -57,6 +57,66 @@ class RegistryTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Raw trace export"):
                         require_raw_trace_profile(alias)
 
+    def test_qwen35_and_qwen38_share_the_native_tool_contract(self):
+        family = [alias for alias in REGISTRY if alias.startswith(("qwen3.5-", "qwen3.8-"))]
+        self.assertEqual(len(family), 14)
+        reference = {k: v for k, v in load_profile("qwen3.8-27b").items() if k != "model_id"}
+        # v8_instruct asks for JSON tool calls, which vLLM's qwen3_coder parser does not read,
+        # and openai_v1 forbids the XML calls these models' chat template asks for.
+        self.assertEqual(reference["prompt_bundle"], "qwen3_native_v1")
+        prompts = files("openvlharness.prompts")
+        rest = lambda name: [line for line in prompts.joinpath(name).read_text().splitlines()
+                             if not line.startswith("You have access to tools")]
+        self.assertEqual(rest("qwen3_native_v1_system.txt"), rest("openai_v1_system.txt"))
+        self.assertNotIn("XML", prompts.joinpath("qwen3_native_v1_system.txt").read_text())
+        for alias in family:
+            with self.subTest(alias=alias):
+                profile = load_profile(alias)
+                self.assertEqual({k: v for k, v in profile.items() if k != "model_id"}, reference)
+                self.assertRegex(profile["model_id"], r"^Qwen/Qwen3\.[58]-")
+                with self.assertRaisesRegex(ValueError, "Raw trace export"):
+                    require_raw_trace_profile(alias)
+        adapter = ModelAdapter({"alias": "qwen3.8-27b", "base": "http://fixture.invalid:8223/v1",
+                                "reasoning_effort": "medium", "top_k": 20, "presence_penalty": 0.0})
+        payload = adapter.payload([{"role": "user", "content": "hi"}])
+        self.assertEqual((payload["model"], payload["reasoning_effort"], payload["top_k"]),
+                         ("Qwen/Qwen3.8-27B", "medium", 20))
+        with self.assertRaisesRegex(ValueError, "Unsupported options"):
+            ModelAdapter({"alias": "qwen3.5-9b", "base": "http://fixture.invalid", "return_token_ids": False})
+
+    def test_qwen4_uses_the_native_tool_contract_with_the_compat_tokenizer(self):
+        family = [alias for alias in REGISTRY if alias.startswith("qwen4-")]
+        self.assertEqual(family, ["qwen4-35b-a3b", "qwen4-35b-a3b-fp8"])
+        reference = {k: v for k, v in load_profile("qwen3.8-27b").items() if k != "model_id"}
+        for alias in family:
+            with self.subTest(alias=alias):
+                profile = load_profile(alias)
+                # The reference tokenizer needs trust_remote_code; tokenizer-compat/ does not.
+                self.assertEqual(profile.pop("tokenizer_subfolder"), "tokenizer-compat")
+                self.assertEqual({k: v for k, v in profile.items() if k != "model_id"}, reference)
+                self.assertRegex(profile["model_id"], r"^Qwen/Qwen4-35B-A3B(-FP8)?$")
+                with self.assertRaisesRegex(ValueError, "Raw trace export"):
+                    require_raw_trace_profile(alias)
+        adapter = ModelAdapter({"alias": "qwen4-35b-a3b-fp8", "base": "http://fixture.invalid:8224/v1",
+                                "reasoning_effort": "high", "top_k": 20, "presence_penalty": 0.0})
+        payload = adapter.payload([{"role": "user", "content": "hi"}])
+        self.assertEqual((payload["model"], payload["reasoning_effort"]), ("Qwen/Qwen4-35B-A3B-FP8", "high"))
+
+    def test_kimi_k31_pro_takes_reasoning_effort_but_no_sampling_options(self):
+        shared = lambda alias: {k: v for k, v in load_profile(alias).items() if k not in {"model_id", "allowed_options"}}
+        for alias in ("kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"):
+            with self.subTest(alias=alias):
+                self.assertEqual(shared(alias), shared("kimi-k3"))
+                adapter = ModelAdapter({"alias": alias, "base": "https://fixture.invalid/v1",
+                                        "max_tokens": 65536, "reasoning_effort": "high"})
+                payload = adapter.payload([{"role": "user", "content": "hi"}])
+                self.assertEqual({k: payload[k] for k in ("model", "max_tokens", "reasoning_effort")},
+                                 {"model": alias, "max_tokens": 65536, "reasoning_effort": "high"})
+                self.assertNotIn("temperature", payload)
+                for option in ({"temperature": 1.0}, {"top_p": 0.95}, {"top_k": 20}, {"presence_penalty": 0.0}):
+                    with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Unsupported options"):
+                        ModelAdapter({"alias": alias, "base": "https://fixture.invalid", **option})
+
     def test_openai_profiles_share_the_luna_contract(self):
         reference = {k: v for k, v in load_profile("gpt-6-luna").items() if k != "model_id"}
         for alias, profile in REGISTRY.items():
