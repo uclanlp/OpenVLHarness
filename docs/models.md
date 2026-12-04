@@ -335,8 +335,8 @@ the speed) has the same contract as K3 except that Moonshot rejects any temperat
 top_p, `n` or penalty value, so its profile accepts none and its preset generates code
 with the orchestrator's options. Moonshot accepts images only as base64 data URLs,
 which is how the harness sends them, and rejects forcing a named tool while the model
-thinks; the presets use `tool_choice: auto`. The K3.1 Pro profile is checked offline
-and has not been run against Moonshot's API.
+thinks; the presets use `tool_choice: auto`. The K3.1 Pro profile was checked offline
+and run live on December 3, 2026; it has not been benchmarked here.
 
 Tool server addresses and search/storage credentials are configured separately;
 these model variables alone do not start the tool services.
