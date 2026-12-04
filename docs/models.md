@@ -89,9 +89,10 @@ registered; the other aliases are registered from the providers' published model
 IDs and checked offline (request construction and configuration loading), not
 benchmarked. Every registered OpenAI alias also completed a live two-turn request
 on December 3, 2026: an image and one function tool, a tool call, then an image
-tool result and a tagged final answer. To add a model outside these families,
-register its served ID, API protocol, prompt bundle and supported options in the
-registry.
+tool result and a tagged final answer. Qwen3.5-9B and Qwen3.8-27B were run the same
+day against local vLLM servers ([Qwen3.5 and Qwen3.8](#qwen35-and-qwen38)). To add a
+model outside these families, register its served ID, API protocol, prompt bundle and
+supported options in the registry.
 
 ## Output budget and context
 
@@ -238,7 +239,7 @@ Qwen3.5 and Qwen3.8 are single models for text and vision (there are no separate
 vllm serve Qwen/Qwen3.8-27B \
   --served-model-name Qwen/Qwen3.8-27B \
   --host 127.0.0.1 --port 8223 --tensor-parallel-size 1 \
-  --max-model-len 168000 \
+  --max-model-len 168000 --max-num-seqs 256 \
   --enable-auto-tool-choice --tool-call-parser qwen3_coder \
   --reasoning-parser qwen3 --mm-encoder-tp-mode data
 ```
@@ -247,23 +248,36 @@ Use the same command for Qwen3.5, with the model's ID from the registry. Qwen
 requires vLLM 0.17 or newer for Qwen3.8 and a recent vLLM for Qwen3.5; vLLM 0.25.1
 with transformers 5.14 serves both and was used to check the points below.
 
+`--max-num-seqs 256` lets Qwen3.8-27B in BF16 start on one 80 GB GPU: vLLM's default
+of 1024 concurrent sequences needs more cache blocks for the linear-attention layers
+than are left after the weights (332 on an H100 80 GB), and the server stops at
+startup. At startup vLLM also compiles FlashInfer kernels for these models, which
+needs a CUDA toolkit (`nvcc`); on a machine without one, add
+`--gdn-prefill-backend triton` and set `VLLM_USE_FLASHINFER_SAMPLER=0`.
+
 - The registry gives these models the `qwen3_native_v1` system prompt. `v8_instruct`
   asks for JSON tool calls (`<tool_call>{...}</tool_call>`), which the `qwen3_coder`
   parser does not read, so a call written that way would be lost; `openai_v1` tells
   the model not to write tool calls as XML at all. `qwen3_native_v1` is `openai_v1`
   with that sentence replaced by one that defers to the chat template's format.
 - Thinking is on by default. vLLM passes the orchestrator's `reasoning_effort` to the
-  chat template: `none` turns thinking off for both families. Qwen3.8 also takes `low`,
-  `medium` (no effort instruction) and `xhigh` (its default); its template rejects
-  `high`, `max` and `minimal`. Reasoning counts against `max_tokens`; Qwen recommends
+  chat template: `none` turns thinking off for both families, and Qwen3.5 ignores the
+  other values. Qwen3.8 also takes `low`, `medium` (no effort instruction) and `xhigh`
+  (its default); for `high`, `max` and `minimal` its template raises an error and
+  the server returns HTTP 400. Reasoning counts against `max_tokens`; Qwen recommends
   32768 output tokens for most tasks.
-- The thinking returned on a tool-call turn is sent back with that turn. Qwen3.8's
-  template keeps earlier thinking in the conversation by default; Qwen3.5's drops it.
+- The thinking returned on a tool-call turn is sent back with that turn, in the
+  `reasoning` field that vLLM returns and reads. Qwen3.8's template keeps earlier
+  thinking in the conversation by default; Qwen3.5's drops it once a later user
+  message arrives, and the harness sends tool evidence as a user message.
 - The harness's local context counting loads these tokenizers with transformers 4.57.
 
-These profiles have been checked offline (chat template, tool parser, request
-construction and configuration loading); they have not yet been run against a live
-server or benchmarked.
+Qwen3.5-9B and Qwen3.8-27B were run against live vLLM 0.25.1 servers on H100 80 GB GPUs
+on December 3, 2026: image input with a tool call parsed by `qwen3_coder`, the reasoning
+returned with it, every `reasoning_effort` value, and 20 V* Bench questions through
+the agent with each preset's settings and the zoom and coding tools. The other sizes
+use the same profile and were checked offline only. None of these models has been
+benchmarked here.
 
 ## Connect the presets
 

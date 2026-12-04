@@ -1,5 +1,6 @@
 # Qwen3.8-27B orchestrator in thinking mode, served with vLLM as in docs/models.md
-# (--tool-call-parser qwen3_coder --reasoning-parser qwen3, --max-model-len 168000).
+# (--tool-call-parser qwen3_coder --reasoning-parser qwen3, --max-model-len 168000;
+# --max-num-seqs 256 for BF16 on one 80 GB GPU).
 # Not a paper preset: these settings are Qwen's recommendations, not benchmarked here.
 # The chat template's default reasoning effort is xhigh; medium keeps a 15-turn agent loop
 # affordable. reasoning_effort: none turns thinking off.
