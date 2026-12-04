@@ -14,9 +14,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 SALIENT_MOVEMENT = 1.0  # meters
-# Relative backends (VGGT-Omega) scale the scene to unit average point distance. Against DA3 on 60
-# SparBench, MMSI-Bench and MindCube view sets, one VGGT-Omega unit was 1.95 m at the median
-# (interquartile 1.39-2.09 m), so 0.5 units stands in for DA3's 1 m.
+# Relative backends (VGGT-Omega) scale the scene to unit average point distance, so a unit's size in
+# meters varies by scene. Against the DA3 server on the same 1,172 MindCube and MMSI-Bench camera
+# views, one VGGT-Omega unit was 1.85 m at the median (1.64 m on MindCube, 2.86 m on MMSI-Bench), so
+# 0.5 units stands in for DA3's 1 m; no single value matches DA3's label on every scene.
 SALIENT_MOVEMENT_RELATIVE = 0.5
 SALIENT_ROTATION = 10.0
 

@@ -62,7 +62,7 @@ one router process, so multiple router processes do not share that limit.
 | Service | Guide | Default port | Router-to-raw timeout |
 | --- | --- | --- | --- |
 | SAM3 | [SAM3 setup](sam3_segment/README.md) | 8086 | 300 seconds |
-| DA3 depth and pose | [DA3 setup](depth_estimation/README.md) | 8087 | depth 120, pose 300 seconds |
+| DA3 depth and pose (or optional VGGT-Omega) | [DA3 setup](depth_estimation/README.md) | 8087 | depth 120, pose 300 seconds |
 | PaddleOCR-VL | [OCR setup](ocr/README.md) | 8085 | 600 seconds |
 | GroundingDINO extension | [DINO setup](grounding_dino/README.md) | 8084 | 120 seconds |
 | Search and webpage extraction | [Search setup](serper_text_search/README.md) | external APIs | implementation-specific |
@@ -90,9 +90,13 @@ existing vLLM installation, so they are not a clean-install lock.
 | DA3 source | `3d835ec1a5802d64a8b8b15f817a1ab54809bfe4` |
 | `depth-anything/DA3NESTED-GIANT-LARGE` checkpoint | `8615eefb62f2db4f8d6ebaa59160086981672829` |
 | `PaddlePaddle/PaddleOCR-VL-1.5` checkpoint | `2a4195faa5e7914c12f2fc601d72c81caf8d2da5` |
+| VGGT-Omega source (optional backend) | `48b23c8ce72c9a8fcf987f0d7f43d8e4870759f6` |
+| `facebook/VGGT-Omega` checkpoint (optional backend) | `1041e80fc0e911235d3426b0a3d9a81075111a53` |
 
 The SAM3, DA3 and OCR install scripts have not yet been verified from a clean
-environment. GroundingDINO was not part of the GPU checks.
+environment. GroundingDINO was not part of the GPU checks. The optional
+VGGT-Omega backend was checked in a DA3 environment with Torch 2.11.0 and
+NumPy 1.26.4.
 
 Place `HF_HOME`, `TMPDIR`, `MPLCONFIGDIR`, `TORCH_HOME` and model-server caches
 on a fast local disk when available. Set `HF_HUB_OFFLINE=1` only after all

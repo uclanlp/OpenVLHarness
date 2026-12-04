@@ -98,8 +98,8 @@ the answer on a webpage.
 | --- | --- | --- |
 | Visual Grounding | Locate objects by text; return boxes, masks, and an annotated image | SAM 3 |
 | OCR | Read text in an image | PaddleOCR-VL |
-| Depth Estimation | Estimate per-pixel depth; retain the numerical array and visualization | Depth Anything 3 |
-| Camera Trajectory | Estimate camera poses across ordered images | Depth Anything 3 |
+| Depth Estimation | Estimate per-pixel depth; retain the numerical array and visualization | Depth Anything 3 (VGGT-Omega optional) |
+| Camera Trajectory | Estimate camera poses across ordered images | Depth Anything 3 (VGGT-Omega optional) |
 | Zoom-in | Crop a region for closer inspection | Built-in image processing |
 | Text Search | Retrieve and summarize web, image, news, and other search results | Serper + Qwen |
 | Image Search | Find visual matches with reverse image search | Serper Lens + Qwen |
@@ -458,7 +458,7 @@ can support.
 | --- | --- |
 | `grounding` | A SAM 3 GPU worker |
 | `ocr` | A PaddleOCR-VL GPU worker |
-| `depth`, `camera_pose` | A shared Depth Anything 3 GPU worker |
+| `depth`, `camera_pose` | A shared Depth Anything 3 GPU worker ([VGGT-Omega](openvlharness/services/tools/depth_estimation/README.md#optional-vggt-omega-backend) is an optional replacement) |
 | `text_search`, `web_visit` | A funded **Serper** API key and the auxiliary Qwen model endpoint |
 | `image_search` | Serper and auxiliary Qwen, plus a public URL for the query image: the built-in image host behind a tunnel, or an **Amazon S3 or Google Cloud Storage bucket** with upload/signing credentials |
 | `zoom` | CPU image processing in the router; no external API or GPU worker |
@@ -701,8 +701,9 @@ The benchmark loaders and evaluators build on
 [SAM 3](https://github.com/facebookresearch/sam3),
 [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3),
 [PaddleOCR-VL](https://github.com/PaddlePaddle/PaddleOCR) and the
-[Serper](https://serper.dev/) search APIs. We thank their authors for releasing
-them.
+[Serper](https://serper.dev/) search APIs, and the optional depth and camera
+backend uses [VGGT-Omega](https://github.com/facebookresearch/vggt-omega). We
+thank their authors for releasing them.
 
 <a id="license"></a>
 ### License
