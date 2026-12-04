@@ -50,6 +50,10 @@ terms of service, which you should review before use or redistribution.
 - **Depth Anything 3** (`depth-anything/DA3NESTED-GIANT-LARGE`, the default
   depth and camera trajectory checkpoint): CC BY-NC 4.0, non-commercial use
   only.
+- **VGGT-Omega** (`facebookresearch/vggt-omega` code and the `facebook/VGGT-Omega`
+  checkpoint, Meta), the optional depth and camera trajectory backend: FAIR
+  Noncommercial Research License, gated access. Installed and downloaded only
+  when that backend is selected.
 - **PaddleOCR-VL** (`PaddlePaddle/PaddleOCR-VL-1.5`) for OCR: Apache License
   2.0.
 - **Qwen3-VL-8B-Instruct** (`Qwen/Qwen3-VL-8B-Instruct`, Alibaba) as the
