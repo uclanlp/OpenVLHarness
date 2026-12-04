@@ -30,6 +30,14 @@ templates:
     context_error_fallback: true
     allowed_options: [max_tokens, temperature, top_p, top_k,
       repetition_penalty, presence_penalty, reasoning_effort]
+  # Qwen4: text, image and video in one model, with tool calls in the same <function=...>
+  # XML, read by vLLM's qwen4 tool parser (qwen4 reasoning parser). Its reference tokenizer
+  # needs trust_remote_code and tiktoken, so local token counting loads the conventional
+  # tokenizer the checkpoint ships in tokenizer-compat/ (same vocabulary, same template).
+  # Effort: xhigh, high (default) or low; none turns thinking off (vLLM's qwen4 recipe).
+  qwen4_native_tools: &qwen4_native_tools
+    <<: *qwen3_native_tools
+    tokenizer_subfolder: tokenizer-compat
   # Kimi K3 series through Moonshot's OpenAI-compatible Chat Completions endpoint. The
   # models always reason; tool-call turns go back with their reasoning_content.
   kimi_k3: &kimi_k3
@@ -139,6 +147,15 @@ profiles:
   qwen3.8-27b-fp8:
     <<: *qwen3_native_tools
     model_id: Qwen/Qwen3.8-27B-FP8
+
+  # Qwen4-35B-A3B (released 2026-12-04) and its official FP8 build. Qwen4-Max is API-only,
+  # and no other Qwen4 size has been released.
+  qwen4-35b-a3b:
+    <<: *qwen4_native_tools
+    model_id: Qwen/Qwen4-35B-A3B
+  qwen4-35b-a3b-fp8:
+    <<: *qwen4_native_tools
+    model_id: Qwen/Qwen4-35B-A3B-FP8
 
   # OpenAI reasoning models through the Responses API. gpt-5-2025-08-07 is the paper's
   # GPT-5 snapshot. gpt-5-pro is not registered: it accepts only high effort, and the

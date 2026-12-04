@@ -273,6 +273,8 @@ class ModelAdapter:
             try:
                 from transformers import AutoTokenizer
                 options = ({"revision": self.profile["raw_trace_tokenizer_revision"]} if self.raw_trace_enabled else {})
+                if self.profile.get("tokenizer_subfolder"):
+                    options["subfolder"] = self.profile["tokenizer_subfolder"]
                 try:
                     self._tokenizer = AutoTokenizer.from_pretrained(self.model, local_files_only=True, **options)
                 except OSError:
@@ -748,11 +750,22 @@ class ModelAdapter:
         """Replace image_url content items with [image] placeholder for chat template.
 
         vLLM's reasoning field is renamed reasoning_content, the name chat templates read.
+        Tool-call arguments become dicts, as vLLM passes them: the Qwen3.5, Qwen3.8 and
+        Qwen4 templates render arguments only from a dict.
         """
         sanitized = cp.deepcopy(msgs)
         for msg in sanitized:
             if msg.get("reasoning") is not None and msg.get("reasoning_content") is None:
                 msg["reasoning_content"] = msg.pop("reasoning")
+            for call in msg.get("tool_calls") or []:
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict) and isinstance(function.get("arguments"), str):
+                    try:
+                        arguments = json.loads(function["arguments"])
+                    except ValueError:
+                        continue
+                    if isinstance(arguments, dict):
+                        function["arguments"] = arguments
             content = msg.get("content")
             if isinstance(content, list):
                 msg["content"] = [

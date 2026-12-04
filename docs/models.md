@@ -35,9 +35,10 @@ from the paper and have not been benchmarked:
 | --- | --- | --- | --- | --- |
 | [qwen35_9b.yaml](../configs/agent/qwen35_9b.yaml) | `qwen3.5-9b` | `Qwen/Qwen3.5-9B` | Chat Completions | thinking; temperature 1.0, top_p 0.95, top_k 20, presence penalty 1.5, 32768 tokens |
 | [qwen38_27b.yaml](../configs/agent/qwen38_27b.yaml) | `qwen3.8-27b` | `Qwen/Qwen3.8-27B` | Chat Completions | thinking at medium effort; temperature 1.0, top_p 0.95, top_k 20, presence penalty 0, 32768 tokens |
+| [qwen4_35b_a3b.yaml](../configs/agent/qwen4_35b_a3b.yaml) | `qwen4-35b-a3b` | `Qwen/Qwen4-35B-A3B` | Chat Completions | thinking at high effort; temperature 1.0, top_p 0.95, top_k 20, presence penalty 0, 32768 tokens |
 | [kimi_k31_pro.yaml](../configs/agent/kimi_k31_pro.yaml) | `kimi-k3.1-pro` | `kimi-k3.1-pro` | Chat Completions | Moonshot's fixed sampling and default (max) effort, 65536 tokens |
 
-All three generate code with the orchestrator's own options (`generation: inherit`),
+All four generate code with the orchestrator's own options (`generation: inherit`),
 because the fixed coding generator's temperature 0 and 4096-token cap do not suit
 models that reason before they answer, and Moonshot rejects temperature 0.
 
@@ -51,6 +52,7 @@ family:
 | Qwen3-VL Instruct | `qwen3-vl-2b-instruct`, `qwen3-vl-4b-instruct`, `qwen3-vl-8b-instruct`, `qwen3-vl-32b-instruct`, `qwen3-vl-30b-a3b-instruct`, `qwen3-vl-235b-a22b-instruct`, and each with an `-fp8` suffix for the official FP8 builds | `qwen3_8b_paper.yaml` |
 | Qwen3.5 | `qwen3.5-0.8b`, `qwen3.5-2b`, `qwen3.5-4b`, `qwen3.5-9b`, `qwen3.5-27b`, `qwen3.5-35b-a3b`, `qwen3.5-122b-a10b`, `qwen3.5-397b-a17b`, and the official FP8 builds of the last four (`-fp8` suffix) | `qwen35_9b.yaml` |
 | Qwen3.8 | `qwen3.8-27b`, `qwen3.8-27b-fp8` | `qwen38_27b.yaml` |
+| Qwen4 | `qwen4-35b-a3b`, `qwen4-35b-a3b-fp8` | `qwen4_35b_a3b.yaml` |
 | OpenAI GPT | `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.2`, `gpt-5.2-pro`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-6-luna`, `gpt-6-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, and the paper's snapshot `gpt-5-2025-08-07` | `gpt6_luna_paper.yaml` |
 | Kimi | `kimi-k3` | `kimi_k3_paper.yaml` |
 | Kimi | `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` | `kimi_k31_pro.yaml` |
@@ -63,10 +65,12 @@ sed 's/alias: gpt-6-luna/alias: gpt-6.2-sol/' configs/agent/gpt6_luna_paper.yaml
 ```
 
 Options outside the family's list (for example `top_k` on a GPT model, or
-`temperature` on Kimi K3.1 Pro) fail when the configuration loads. The Qwen3.5 and
-Qwen3.8 aliases are not Qwen3-VL drop-ins: start from their own presets, because
-they need a different vLLM tool parser and system prompt (see
-[Qwen3.5 and Qwen3.8](#qwen35-and-qwen38)). Qwen3.8-2.4T-A95B is not registered
+`temperature` on Kimi K3.1 Pro) fail when the configuration loads. The Qwen3.5,
+Qwen3.8 and Qwen4 aliases are not Qwen3-VL drop-ins: start from their own presets,
+because they need a different vLLM tool parser and system prompt (see
+[Qwen3.5 and Qwen3.8](#qwen35-and-qwen38) and [Qwen4](#qwen4)). Qwen4-Max is not
+registered because it is available only through Qwen's API, and no other Qwen4 size
+had been released by December 4, 2026. Qwen3.8-2.4T-A95B is not registered
 because it is text-only, and Qwen3.8-Flash-Next because vLLM 0.25 cannot serve its
 architecture. For the GPT models, keep `reasoning_effort` set: GPT-5.1,
 5.2 and 5.4 default to no reasoning, and GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Sol
@@ -270,7 +274,9 @@ needs a CUDA toolkit (`nvcc`); on a machine without one, add
   `reasoning` field that vLLM returns and reads. Qwen3.8's template keeps earlier
   thinking in the conversation by default; Qwen3.5's drops it once a later user
   message arrives, and the harness sends tool evidence as a user message.
-- The harness's local context counting loads these tokenizers with transformers 4.57.
+- The harness's local context counting loads these tokenizers with transformers 4.57
+  or newer. It passes tool-call arguments to the chat template as a dict, as vLLM
+  does: these templates render arguments only from a dict.
 
 Qwen3.5-9B and Qwen3.8-27B were run against live vLLM 0.25.1 servers on H100 80 GB GPUs
 on December 3, 2026: image input with a tool call parsed by `qwen3_coder`, the reasoning
@@ -278,6 +284,53 @@ returned with it, every `reasoning_effort` value, and 20 V* Bench questions thro
 the agent with each preset's settings and the zoom and coding tools. The other sizes
 use the same profile and were checked offline only. None of these models has been
 benchmarked here.
+
+### Qwen4
+
+Qwen4-35B-A3B (released December 4, 2026; Apache 2.0) is one model for text, image
+and video input with a 1M-token context: 35B parameters with 3B active, plus a 20B
+n-gram embedding table that vLLM keeps in host memory. Its chat template writes tool
+calls in the same XML as Qwen3.5 and Qwen3.8, read by vLLM's `qwen4` tool and
+reasoning parsers. Qwen's recipe serves it from the `vllm/vllm-openai:qwen4` image
+(Docker, or another OCI runtime) rather than from a vLLM release. The same command
+serves both builds:
+
+```bash
+vllm serve Qwen/Qwen4-35B-A3B-FP8 \
+  --served-model-name Qwen/Qwen4-35B-A3B-FP8 \
+  --host 127.0.0.1 --port 8224 --tensor-parallel-size 1 \
+  --trust-remote-code --max-model-len 168000 \
+  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
+```
+
+Qwen gives the weights' footprint as 39.7 GB of GPU memory and 20.5 GB of host
+memory for the FP8 build (72.7 GB and 41 GB for BF16). Its recipe also enables an
+NVFP4 KV cache (`--kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8`)
+and multi-token-prediction speculative decoding; these change speed and memory,
+not the request format.
+
+- The registry gives Qwen4 the same `qwen3_native_v1` system prompt as Qwen3.5 and
+  Qwen3.8. The template adds its own system message first (the effort line and the
+  tool list) and renders tool results in a `tool` turn.
+- `reasoning_effort` takes `xhigh`, `high` (the default) or `low`; per Qwen's vLLM
+  recipe, `none` turns thinking off. The template itself raises an error for any
+  other value (it names the off setting `off`), so `medium`, `max` and `minimal`
+  should fail with HTTP 400. Qwen recommends temperature 1.0, top_p 0.95 and top_k 20
+  with thinking, and temperature 0.7, top_p 0.8, top_k 20 and presence penalty 1.5
+  without it.
+- The template keeps earlier thinking in the conversation by default and reads it
+  from `reasoning_content` or `reasoning`; the harness sends back `reasoning`.
+- The reference tokenizer (`encoding_qwen4.py`) needs `trust_remote_code` and
+  `tiktoken`. The registry points local token counting at the checkpoint's
+  `tokenizer-compat/` folder instead, a conventional tokenizer with the same
+  vocabulary and a Jinja copy of the template. Qwen notes that its token IDs can
+  differ slightly from the reference tokenizer's, for example where message text
+  spells out a control token such as `<think>`.
+
+Qwen4 has been checked offline only: the compat template, loaded with transformers
+5.14, renders a harness conversation (system prompt, image, a tool call with its
+thinking, the tool result and the next evidence turn) through the harness's own
+token counter. It has not been run against a live server or benchmarked here.
 
 ## Connect the presets
 
@@ -350,6 +403,7 @@ these model variables alone do not start the tool services.
 | Kimi K3 orchestrator | 65536 | temperature 0.6, top_p 0.95, Chat Completions | 1800 s / 8 |
 | Kimi K3.1 Pro orchestrator | 65536 | Moonshot's fixed sampling, default (max) effort, Chat Completions | 1800 s / 8 |
 | Qwen3.5 / Qwen3.8 orchestrator | 32768 | thinking; temperature 1.0, top_p 0.95, top_k 20, presence penalty 1.5 (Qwen3.5) or 0 and medium effort (Qwen3.8) | 1800 s / 8 |
+| Qwen4 orchestrator | 32768 | thinking at high effort; temperature 1.0, top_p 0.95, top_k 20, presence penalty 0 | 1800 s / 8 |
 | Qwen text/image search summarizer | 4096 | temperature 0, top_p 1, thinking disabled; multimodal messages for image-aware summaries | 600 s / 2 |
 | Qwen webpage extractor | 16384 | temperature 0, top_p 1, thinking disabled | 600 s / 2 |
 | Coding generator | 4096 | same model and native protocol as orchestrator; fresh prompt; temperature 0 on Chat Completions (Qwen, Kimi) or medium reasoning on Responses (GPT) | 600 s / 8 |
