@@ -1,7 +1,8 @@
-"""Estimate per-pixel metric depth for spatial measurements in an image.
+"""Estimate per-pixel depth for spatial measurements in an image.
 
-Depth_Estimation_Tool uses DA3, stores depth arrays in meters for Python
-calculations, and returns a colorized visualization for inspection.
+Depth_Estimation_Tool stores the backend's depth array for Python calculations
+and returns a colorized visualization for inspection. DA3 depth is in meters;
+VGGT-Omega depth is relative (the result's depth_units says which).
 """
 
 import base64
@@ -13,6 +14,12 @@ import numpy as np
 from ._base import BaseCapability, store_selected_binding
 
 PROCESSOR_MODE = "custom"
+
+
+def _depth_units(result):
+    """Return the backend's depth unit: meters (DA3, the default) or relative."""
+    units = result.get("depth_units") if isinstance(result, dict) else None
+    return units if units in ("meters", "relative") else "meters"
 
 
 def _decode_depth(result):
@@ -87,10 +94,18 @@ def process_tool_output(payload, prepared, tool_metadata=None):
     depth_shape = result.get("depth_shape", [])
     colormap = result.get("colormap", "unknown")
 
+    if _depth_units(result) == "meters":
+        units_line = "Metric depth in meters available as `depth_meters` (float32 ndarray)."
+    else:
+        units_line = (
+            "Relative depth available as `depth_meters` (float32 ndarray). Its values are "
+            "in arbitrary scene units, not meters: compare depths within this image by "
+            "ratio or order, but do not read them as absolute distances."
+        )
     lines = [
         f"Tool `{tool_name}` (tool_call_id={tool_call_id}) returned:",
         f"Depth estimation complete. Shape: {depth_shape}, colormap: {colormap}.",
-        "Metric depth in meters available as `depth_meters` (float32 ndarray).",
+        units_line,
     ]
     if image_ref:
         lines.append(f"Colorized depth map rendered below; refer to it as {image_ref}.")
@@ -146,14 +161,20 @@ FIELD_DESCRIPTIONS = {
     "size": "[height, width] of source image",
 }
 
+RELATIVE_FIELD_DESCRIPTIONS = {
+    **FIELD_DESCRIPTIONS,
+    "depth_meters": "per-pixel relative depth in arbitrary scene units (not meters)",
+    "depth_meters_b64": "base64-encoded relative depth array (float32)",
+}
+
 
 class Output(TypedDict):
     """Canonical metric-depth metadata and memory references.
 
     binding identifies a value containing float32 depth_meters with depth_shape
     [height, width]. The DA3 backend also reports size as [height, width]. image
-    is a visualization ID. units is meters; colormap, model_id and device describe
-    the backend output.
+    is a visualization ID. units is meters (DA3) or relative (VGGT-Omega);
+    colormap, model_id and device describe the backend output.
     """
 
     binding: str | None  # depth_meters is float32 in this memory binding.
@@ -192,7 +213,9 @@ class Capability(BaseCapability):
             result,
             prefix="depth",
             fields=["depth_meters_b64", "depth_shape", "colormap", "size"],
-            descriptions=FIELD_DESCRIPTIONS,
+            descriptions=FIELD_DESCRIPTIONS
+            if _depth_units(result) == "meters"
+            else RELATIVE_FIELD_DESCRIPTIONS,
             convert=decode,
         )
 
@@ -202,7 +225,7 @@ class Capability(BaseCapability):
         return {
             "binding": next(iter(binding_refs), None),
             "depth_shape": result.get("depth_shape"),
-            "units": "meters",
+            "units": _depth_units(result),
             "colormap": result.get("colormap"),
             "size": result.get("size"),
             "model_id": result.get("model_id"),
