@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/emnlp2026-dark.png">
+    <img src="assets/emnlp2026.png" alt="EMNLP 2026 Budapest" width="420">
+  </picture>
+</p>
+
 <h1 align="center">
   <img src="assets/logo.svg" alt="ToolSmith logo" height="44" align="top">
   ToolSmith
@@ -875,3 +882,10 @@ datasets; third-party models and tools are listed in
     pages = "36305--36324"
 }
 ```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/emnlp2026-skyline-dark.png">
+    <img src="assets/emnlp2026-skyline.png" alt="EMNLP 2026 Budapest skyline" width="100%">
+  </picture>
+</p>
