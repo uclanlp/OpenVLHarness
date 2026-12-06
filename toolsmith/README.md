@@ -1,4 +1,7 @@
-<h1 align="center">ToolSmith</h1>
+<h1 align="center">
+  <img src="assets/logo.svg" alt="ToolSmith logo" height="44" align="top">
+  ToolSmith
+</h1>
 
 <h3 align="center">An Automatic Tool-Generation Framework for Multimodal Search Agents</h3>
 
