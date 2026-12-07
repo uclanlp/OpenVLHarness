@@ -37,6 +37,7 @@
 
 - **2026-11-24:** [ToolSmith](toolsmith/), an automatic tool-generation framework for multimodal search agents built upon OpenVLHarness, is released. Welcome to try it out!
 - **2026-11-13:** We will give a [talk on OpenVLHarness](https://mp.weixin.qq.com/s/Y0SOJ3esuFWU0GnR2p6q5w) on Friday, November 13, 2026, 6–7 PM PST. [Register here](https://t.bilibili.com/1268243648604012563).
+- **2026-11-02:** Featured on [Papers with Code Trending Research](https://paperswithcode.co/paper/2610.26860), with leaderboard badges: [![Papers with Code: SOTA on ERQA](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge.svg?eval=44375&live=1)](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge-link?eval=44375) &nbsp;[![Papers with Code: SOTA on MMSI-Bench](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge.svg?eval=44374&live=1)](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge-link?eval=44374) &nbsp;[![Papers with Code: SOTA on RealWorldQA](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge.svg?eval=44370&live=1)](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge-link?eval=44370) &nbsp;[![Papers with Code: SOTA on V*Bench](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge.svg?eval=44373&live=1)](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge-link?eval=44373) &nbsp;[![Papers with Code: #2 on HallusionBench](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge.svg?eval=44372&live=1)](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge-link?eval=44372) &nbsp;[![Papers with Code: #2 on SimpleVQA](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge.svg?eval=44371&live=1)](https://paperswithcode.co/api/v1/papers/2610.26860/leaderboard-badge-link?eval=44371)
 - **2026-10-24:** Listed on [Hugging Face Trending Papers](https://huggingface.co/papers/trending) and featured by [Hugging Papers](https://x.com/HuggingPapers/status/2114027064751685782) on X.
 - **2026-10-20:** [Featured by AK on X](https://x.com/_akhaliq/status/2112566784343876081).
 - **2026-10-20:** Top 3 Paper of the Day on [Hugging Face Daily Papers](https://huggingface.co/papers/date/2026-10-20).
@@ -98,8 +99,8 @@ the answer on a webpage.
 | --- | --- | --- |
 | Visual Grounding | Locate objects by text; return boxes, masks, and an annotated image | SAM 3 |
 | OCR | Read text in an image | PaddleOCR-VL |
-| Depth Estimation | Estimate per-pixel depth; retain the numerical array and visualization | Depth Anything 3 |
-| Camera Trajectory | Estimate camera poses across ordered images | Depth Anything 3 |
+| Depth Estimation | Estimate per-pixel depth; retain the numerical array and visualization | Depth Anything 3 (VGGT-Omega optional) |
+| Camera Trajectory | Estimate camera poses across ordered images | Depth Anything 3 (VGGT-Omega optional) |
 | Zoom-in | Crop a region for closer inspection | Built-in image processing |
 | Text Search | Retrieve and summarize web, image, news, and other search results | Serper + Qwen |
 | Image Search | Find visual matches with reverse image search | Serper Lens + Qwen |
@@ -458,7 +459,7 @@ can support.
 | --- | --- |
 | `grounding` | A SAM 3 GPU worker |
 | `ocr` | A PaddleOCR-VL GPU worker |
-| `depth`, `camera_pose` | A shared Depth Anything 3 GPU worker |
+| `depth`, `camera_pose` | A shared Depth Anything 3 GPU worker ([VGGT-Omega](openvlharness/services/tools/depth_estimation/README.md#optional-vggt-omega-backend) is an optional replacement) |
 | `text_search`, `web_visit` | A funded **Serper** API key and the auxiliary Qwen model endpoint |
 | `image_search` | Serper and auxiliary Qwen, plus a public URL for the query image: the built-in image host behind a tunnel, or an **Amazon S3 or Google Cloud Storage bucket** with upload/signing credentials |
 | `zoom` | CPU image processing in the router; no external API or GPU worker |
@@ -701,8 +702,9 @@ The benchmark loaders and evaluators build on
 [SAM 3](https://github.com/facebookresearch/sam3),
 [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3),
 [PaddleOCR-VL](https://github.com/PaddlePaddle/PaddleOCR) and the
-[Serper](https://serper.dev/) search APIs. We thank their authors for releasing
-them.
+[Serper](https://serper.dev/) search APIs, and the optional depth and camera
+backend uses [VGGT-Omega](https://github.com/facebookresearch/vggt-omega). We
+thank their authors for releasing them.
 
 <a id="license"></a>
 ### License

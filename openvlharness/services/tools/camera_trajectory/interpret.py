@@ -13,7 +13,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-SALIENT_MOVEMENT = 1.0
+SALIENT_MOVEMENT = 1.0  # meters
+# Relative backends (VGGT-Omega) scale the scene to unit average point distance, so a unit's size in
+# meters varies by scene. Against the DA3 server on the same 1,172 MindCube and MMSI-Bench camera
+# views, one VGGT-Omega unit was 1.85 m at the median (1.64 m on MindCube, 2.86 m on MMSI-Bench), so
+# 0.5 units stands in for DA3's 1 m; no single value matches DA3's label on every scene.
+SALIENT_MOVEMENT_RELATIVE = 0.5
 SALIENT_ROTATION = 10.0
 
 
@@ -63,18 +68,25 @@ def _movement_axis_fragment(axis: str, value: float) -> str:
     return f"{word} ({value:+.2f})"
 
 
-def summarize_movement(delta: Sequence[float]) -> str:
-    """Describe all translation axes and highlight magnitudes of at least one meter."""
+def summarize_movement(delta: Sequence[float], units: str = "meters") -> str:
+    """Describe all translation axes and highlight salient magnitudes.
+
+    Salient means at least one meter, or SALIENT_MOVEMENT_RELATIVE scene units
+    when the backend's translations are relative.
+    """
     x, y, z = float(delta[0]), float(delta[1]), float(delta[2])
+    threshold = SALIENT_MOVEMENT if units == "meters" else SALIENT_MOVEMENT_RELATIVE
     frag_x = _movement_axis_fragment("x", x)
     frag_y = _movement_axis_fragment("y", y)
     frag_z = _movement_axis_fragment("z", z)
     axes = (("x", x, frag_x), ("y", y, frag_y), ("z", z, frag_z))
-    salient_fragments = [f for _, v, f in axes if abs(v) >= SALIENT_MOVEMENT]
+    salient_fragments = [f for _, v, f in axes if abs(v) >= threshold]
     if salient_fragments:
         salient_text = "salient direction: " + ", ".join(salient_fragments)
-    else:
+    elif units == "meters":
         salient_text = "salient direction: none (all movements < 1 meter)"
+    else:
+        salient_text = f"salient direction: none (all movements < {threshold:g} scene units)"
     return f"{salient_text}; detailed: {frag_x}, {frag_y}, {frag_z}"
 
 
@@ -110,13 +122,14 @@ def summarize_rotation(yaw_deg: float, pitch_deg: float) -> str:
 def interpret_camera_trajectory(
     extrinsics: np.ndarray,
     image_ids: Optional[Sequence[str]] = None,
+    units: str = "meters",
 ) -> List[Dict[str, Any]]:
     """Express ordered camera poses relative to the first camera's frame.
 
     Args:
-        extrinsics: Nonempty N x 3 x 4 world-to-camera matrices, with metric
-            translations for movement summaries in meters.
+        extrinsics: Nonempty N x 3 x 4 world-to-camera matrices.
         image_ids: Optional ordered IDs with one entry per camera.
+        units: Translation unit of the extrinsics, meters or relative.
 
     Returns:
         Per-camera records containing center displacement, forward direction,
@@ -156,7 +169,7 @@ def interpret_camera_trajectory(
             movement_summary = "reference camera"
             rotation_summary = "reference view"
         else:
-            movement_summary = summarize_movement(delta_ref)
+            movement_summary = summarize_movement(delta_ref, units)
             rotation_summary = summarize_rotation(yaw_deg, pitch_deg)
 
         outputs.append(
@@ -178,6 +191,7 @@ def render_camera_motion_message(
     outputs: Sequence[Dict[str, Any]],
     *,
     reference_image_id: str,
+    units: str = "meters",
 ) -> str:
     """Format interpreted camera records as text with the reference-frame convention."""
     lines: List[str] = ["Camera trajectory summary:"]
@@ -191,6 +205,12 @@ def render_camera_motion_message(
         lines.append(f"    camera movement: {o['movement_summary']}")
         lines.append(f"    camera rotation: {o['rotation_summary']}")
     lines.append("If no salient movement or rotation is reported, use the magnitude of each axis to determine the most possible movement/rotation direction.")
+    if units != "meters":
+        lines.append(
+            "Movements are in relative scene units, not meters (the scene is scaled "
+            "to unit average point distance); compare them with each other, not with "
+            "real-world distances."
+        )
     lines.extend(["", coordinate_system_text(reference_image_id)])
     return "\n".join(lines)
 

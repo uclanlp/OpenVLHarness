@@ -8,7 +8,11 @@ import pytest
 from PIL import Image
 
 from openvlharness.services.tools.base import ToolArgumentError
-from openvlharness.services.tools.camera_trajectory.interpret import interpret_camera_trajectory
+from openvlharness.services.tools.camera_trajectory.interpret import (
+    SALIENT_MOVEMENT_RELATIVE,
+    interpret_camera_trajectory,
+    render_camera_motion_message,
+)
 from openvlharness.services.tools.zoom_in_image_by_bbox.tool import Zoom_In_Tool
 
 
@@ -50,3 +54,17 @@ def test_camera_motion_is_expressed_in_the_first_camera_frame():
     assert turned["rotation_summary"].startswith("salient direction: right (yaw +30.0°)")
     with pytest.raises(ValueError, match=r"\(N, 3, 4\)"):
         interpret_camera_trajectory(np.zeros((2, 4, 4)))
+
+
+def test_relative_translations_use_the_relative_salience_threshold_and_say_so():
+    small, large = SALIENT_MOVEMENT_RELATIVE / 2, SALIENT_MOVEMENT_RELATIVE * 1.2
+    poses = np.stack([w2c(), w2c(center=(0, 0, small)), w2c(center=(0, 0, large))])
+    _, near, far = interpret_camera_trajectory(poses, units="relative")
+    assert near["movement_summary"].startswith(
+        f"salient direction: none (all movements < {SALIENT_MOVEMENT_RELATIVE:g} scene units)")
+    assert far["movement_summary"].startswith(f"salient direction: forward (+{large:.2f})")
+    text = render_camera_motion_message([_, near, far], reference_image_id="input_image_1", units="relative")
+    assert "relative scene units, not meters" in text
+    metric = interpret_camera_trajectory(poses)
+    assert metric[2]["movement_summary"].startswith("salient direction: none (all movements < 1 meter)")
+    assert "not meters" not in render_camera_motion_message(metric, reference_image_id="input_image_1")

@@ -214,6 +214,24 @@ class CapabilityBoundaryTests(unittest.TestCase):
         self.assertEqual(memory.describe_bindings()[binding]["fields"]["size"]["description"],
                          "[height, width] of source image")
 
+    def test_relative_depth_is_labelled_relative_in_data_binding_and_evidence(self):
+        from openvlharness.capabilities.depth import process_tool_output
+        array = np.arange(6, dtype=np.float32).reshape(2, 3)
+        response = {"size": [2, 3], "depth_shape": [2, 3], "depth_units": "relative",
+                    "depth_meters_b64": base64.b64encode(array.tobytes()).decode()}
+        capability, _ = make_capability("Depth_Estimation_Tool", response)
+        memory = new_memory()
+        result = capability.invoke(VirtualCall("relative_depth", capability.name,
+            {"image_id": "input_image_1"}), memory)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.data["units"], "relative")
+        fields = memory.describe_bindings()[result.data["binding"]]["fields"]
+        self.assertIn("not meters", fields["depth_meters"]["description"])
+        rendered = process_tool_output({"ok": True, "result": response}, {})
+        self.assertIn("not meters", rendered["user_message"]["content"])
+        metric = process_tool_output({"ok": True, "result": dict(response, depth_units="meters")}, {})
+        self.assertIn("Metric depth in meters", metric["user_message"]["content"])
+
     def test_d01_camera_arrays_preserve_order_reference_frame_and_float32(self):
         case = OLD["cases"]["camera"]
         result, memory, client = replay(case)

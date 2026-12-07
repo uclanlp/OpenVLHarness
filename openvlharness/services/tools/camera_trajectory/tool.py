@@ -232,7 +232,9 @@ class Camera_Trajectory_Tool(BaseTool):
         image_ids = [str(image_id) for image_id in source_ids]
         reference_image_id = image_ids[0]
         extrinsics_arr = np.asarray(result["extrinsics"], dtype=np.float32)
-        cameras = interpret_camera_trajectory(extrinsics_arr, image_ids)
+        units = result.get("translation_units")
+        units = units if units in ("meters", "relative") else "meters"
+        cameras = interpret_camera_trajectory(extrinsics_arr, image_ids, units)
 
         bird_eye_view_image_base64 = render_bird_eye_view_image(
             cameras, reference_image_id=reference_image_id
@@ -240,6 +242,7 @@ class Camera_Trajectory_Tool(BaseTool):
         text_summary = render_camera_motion_message(
             cameras,
             reference_image_id=reference_image_id,
+            units=units,
         )
 
         result["tool_name"] = TOOL_NAME
