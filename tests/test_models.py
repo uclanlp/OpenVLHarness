@@ -252,6 +252,19 @@ class ModelParsingTests(unittest.TestCase):
                 self.assertEqual([item["type"] for item in history], ["function_call", "message"])
                 self.assertEqual(history[0]["call_id"], "keep-id")
 
+    def test_chat_tool_call_turns_return_the_servers_reasoning_field(self):
+        # Moonshot returns and reads reasoning_content; vLLM returns and reads reasoning.
+        raw = {"id": "keep-id", "function": {"name": "Probe_Tool", "arguments": "{}"}}
+        for field in ("reasoning_content", "reasoning"):
+            with self.subTest(field=field):
+                model = adapter()
+                body = {"choices": [{"message": {"content": "", field: "thought", "tool_calls": [raw]}}]}
+                text, calls, original = model.parse(body, 0)
+                history = []
+                model.append_assistant_calls(history, text, calls, original)
+                self.assertEqual(history[0][field], "thought")
+                self.assertEqual(set(history[0]) & {"reasoning_content", "reasoning"}, {field})
+
     def test_final_answer_policy_is_not_interchangeable(self):
         for protocol in ALIASES:
             model = adapter(protocol)
@@ -352,6 +365,32 @@ class ModelContextTests(unittest.TestCase):
         self.assertEqual(messages[0]["content"][0]["image_url"]["url"], IMAGE)
         model._tokenizer.apply_chat_template.side_effect = ValueError("unsupported template")
         self.assertIsNone(model._count_tokens(messages, tools))
+
+    def test_token_counter_gives_the_template_vllm_reasoning_as_reasoning_content(self):
+        model = adapter()
+        model._tokenizer = Mock()
+        model._tokenizer.apply_chat_template.return_value = [1, 2]
+        history = [{"role": "assistant", "content": "", "reasoning": "thought"}]
+        self.assertEqual(model._count_tokens(history), 2)
+        sent = model._tokenizer.apply_chat_template.call_args.args[0][0]
+        self.assertEqual((sent.get("reasoning_content"), "reasoning" in sent), ("thought", False))
+        self.assertEqual(history[0], {"role": "assistant", "content": "", "reasoning": "thought"})
+
+    def test_token_counter_gives_the_template_tool_arguments_as_a_dict(self):
+        # vLLM passes arguments to the chat template as a dict; the Qwen3.5, Qwen3.8 and Qwen4
+        # templates render them only from one, so a JSON string must not reach them.
+        model = adapter()
+        model._tokenizer = Mock()
+        model._tokenizer.apply_chat_template.return_value = [1, 2]
+        calls = [{"id": "a", "type": "function", "function": {"name": "Zoom", "arguments": '{"half": "left"}'}},
+                 {"id": "b", "type": "function", "function": {"name": "Zoom", "arguments": "not json"}},
+                 {"id": "c", "type": "function", "function": {"name": "Zoom", "arguments": "[1, 2]"}}]
+        history = [{"role": "assistant", "content": "", "tool_calls": calls}]
+        original = copy.deepcopy(history)
+        self.assertEqual(model._count_tokens(history), 2)
+        sent = model._tokenizer.apply_chat_template.call_args.args[0][0]["tool_calls"]
+        self.assertEqual([call["function"]["arguments"] for call in sent], [{"half": "left"}, "not json", "[1, 2]"])
+        self.assertEqual(history, original)
 
     def test_token_counter_counts_ids_when_template_defaults_to_encoding_dict(self):
         # transformers 5 returns a two-key BatchEncoding unless return_dict=False.
@@ -480,6 +519,19 @@ class ModelContextTests(unittest.TestCase):
         self.assertFalse(model.counting_available)
         self.assertIs(model._tokenizer, broken)
         self.assertIn("jinja2", logs.output[0])
+
+    def test_tokenizer_loads_from_the_profiles_subfolder(self):
+        tokenizer = Mock()
+        tokenizer.apply_chat_template.return_value = [1]
+        for alias, expected in (("qwen4-35b-a3b", {"subfolder": "tokenizer-compat"}), ("qwen3.8-27b", {})):
+            with self.subTest(alias=alias):
+                model = ModelAdapter({"alias": alias, "base": "http://fixture.invalid:8224/v1"})
+                model.max_context_length = 168000
+                load = Mock(return_value=tokenizer)
+                with patch.dict("sys.modules", {"transformers": SimpleNamespace(AutoTokenizer=SimpleNamespace(from_pretrained=load))}):
+                    model.load_tokenizer()
+                self.assertEqual(load.call_args, ((model.model,), {"local_files_only": True, **expected}))
+                self.assertTrue(model.counting_available)
 
 
 class SdkTimeout(httpx.Timeout):

@@ -13,6 +13,42 @@ templates:
     context_error_fallback: true
     allowed_options: [max_tokens, temperature, top_p, top_k,
       repetition_penalty, presence_penalty, return_token_ids]
+  # Qwen3.5 and Qwen3.8: one model for text and vision, served with vLLM's qwen3_coder
+  # tool parser and qwen3 reasoning parser. Their chat template has the model write tool
+  # calls as <function=...> XML, which that parser reads. v8_instruct asks for JSON calls
+  # and openai_v1 forbids XML ones, so these models use qwen3_native_v1: openai_v1 with the
+  # tool-call sentence deferring to the template's format. vLLM hands reasoning_effort to
+  # the template (Qwen3.8: low, medium, xhigh); none turns thinking off.
+  qwen3_native_tools: &qwen3_native_tools
+    prompt_bundle: qwen3_native_v1
+    adapter: chat_completions
+    final_answer: answer_tag
+    context_policy: qwen_tokenizer
+    extra_final_request: true
+    continue_empty_answer: true
+    append_final_message: false
+    context_error_fallback: true
+    allowed_options: [max_tokens, temperature, top_p, top_k,
+      repetition_penalty, presence_penalty, reasoning_effort]
+  # Qwen4: text, image and video in one model, with tool calls in the same <function=...>
+  # XML, read by vLLM's qwen4 tool parser (qwen4 reasoning parser). Its reference tokenizer
+  # needs trust_remote_code and tiktoken, so local token counting loads the conventional
+  # tokenizer the checkpoint ships in tokenizer-compat/ (same vocabulary, same template).
+  # Effort: xhigh, high (default) or low; none turns thinking off (vLLM's qwen4 recipe).
+  qwen4_native_tools: &qwen4_native_tools
+    <<: *qwen3_native_tools
+    tokenizer_subfolder: tokenizer-compat
+  # Kimi K3 series through Moonshot's OpenAI-compatible Chat Completions endpoint. The
+  # models always reason; tool-call turns go back with their reasoning_content.
+  kimi_k3: &kimi_k3
+    prompt_bundle: openai_v1
+    adapter: chat_completions
+    final_answer: answer_tag
+    context_policy: provider_enforced
+    extra_final_request: true
+    continue_empty_answer: true
+    append_final_message: false
+    context_error_fallback: true
   openai_responses: &openai_responses
     prompt_bundle: openai_v1
     adapter: responses
@@ -65,6 +101,61 @@ profiles:
   qwen3-vl-235b-a22b-instruct-fp8:
     <<: *qwen3_vl_instruct
     model_id: Qwen/Qwen3-VL-235B-A22B-Instruct-FP8
+
+  # Qwen3.5 (every post-trained size, with the official FP8 builds) and Qwen3.8-27B, served
+  # with vLLM as described in docs/models.md. Qwen3.8-2.4T-A95B is text-only, and
+  # Qwen3.8-Flash-Next uses an architecture vLLM 0.25 does not serve.
+  qwen3.5-0.8b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-0.8B
+  qwen3.5-2b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-2B
+  qwen3.5-4b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-4B
+  qwen3.5-9b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-9B
+  qwen3.5-27b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-27B
+  qwen3.5-27b-fp8:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-27B-FP8
+  qwen3.5-35b-a3b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-35B-A3B
+  qwen3.5-35b-a3b-fp8:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-35B-A3B-FP8
+  qwen3.5-122b-a10b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-122B-A10B
+  qwen3.5-122b-a10b-fp8:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-122B-A10B-FP8
+  qwen3.5-397b-a17b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-397B-A17B
+  qwen3.5-397b-a17b-fp8:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.5-397B-A17B-FP8
+  qwen3.8-27b:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.8-27B
+  qwen3.8-27b-fp8:
+    <<: *qwen3_native_tools
+    model_id: Qwen/Qwen3.8-27B-FP8
+
+  # Qwen4-35B-A3B (released 2026-12-04) and its official FP8 build. Qwen4-Max is API-only,
+  # and no other Qwen4 size has been released.
+  qwen4-35b-a3b:
+    <<: *qwen4_native_tools
+    model_id: Qwen/Qwen4-35B-A3B
+  qwen4-35b-a3b-fp8:
+    <<: *qwen4_native_tools
+    model_id: Qwen/Qwen4-35B-A3B-FP8
 
   # OpenAI reasoning models through the Responses API. gpt-5-2025-08-07 is the paper's
   # GPT-5 snapshot. gpt-5-pro is not registered: it accepts only high effort, and the
@@ -143,13 +234,16 @@ profiles:
   # Kimi K3 through an OpenAI-compatible Chat Completions endpoint. Tool calls work
   # with the openai_v1 prompt bundle; the endpoint rejects vLLM-only options.
   kimi-k3:
+    <<: *kimi_k3
     model_id: kimi-k3
-    prompt_bundle: openai_v1
-    adapter: chat_completions
-    final_answer: answer_tag
-    context_policy: provider_enforced
-    extra_final_request: true
-    continue_empty_answer: true
-    append_final_message: false
-    context_error_fallback: true
     allowed_options: [max_tokens, temperature, top_p, reasoning_effort]
+  # Kimi K3.1 Pro fixes temperature, top_p, n and both penalties and rejects any other
+  # value, so it accepts no sampling options. reasoning_effort: low, high or max (default).
+  kimi-k3.1-pro:
+    <<: *kimi_k3
+    model_id: kimi-k3.1-pro
+    allowed_options: [max_tokens, reasoning_effort]
+  kimi-k3.1-pro-highspeed:
+    <<: *kimi_k3
+    model_id: kimi-k3.1-pro-highspeed
+    allowed_options: [max_tokens, reasoning_effort]
