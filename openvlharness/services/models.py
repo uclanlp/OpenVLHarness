@@ -547,17 +547,23 @@ class ModelAdapter:
                     "details": {"raw_type": type(raw_args).__name__},
                 }
 
+            assistant_tool_call = {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": tool_name, "arguments": args_text},
+            }
+            # Gemini 3 and 4 attach a thought signature to a call (extra_content.google.
+            # thought_signature) and reject the next request with a 400 unless the call
+            # goes back with it, so provider data on the call is kept as returned.
+            if isinstance(raw_call.get("extra_content"), dict):
+                assistant_tool_call["extra_content"] = cp.deepcopy(raw_call["extra_content"])
             normalized.append(
                 {
                     "id": call_id,
                     "name": tool_name,
                     "raw_arguments": args_text,
                     "args": args_dict,
-                    "assistant_tool_call": {
-                        "id": call_id,
-                        "type": "function",
-                        "function": {"name": tool_name, "arguments": args_text},
-                    },
+                    "assistant_tool_call": assistant_tool_call,
                     "parse_error": parse_error,
                 }
             )
