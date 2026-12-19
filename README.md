@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://openvlharness.github.io/"><img src="https://img.shields.io/badge/Project-Homepage-2653c1.svg?style=for-the-badge" height="25" alt="Project homepage"></a>
   <a href="https://arxiv.org/abs/2610.26860"><img src="https://img.shields.io/badge/arXiv-2610.26860-b31b1b.svg?style=for-the-badge" height="25" alt="arXiv:2610.26860"></a>
+  <a href="https://iclr.cc/Conferences/2027"><img src="https://img.shields.io/badge/ICLR-2027-3a7d44.svg?style=for-the-badge" height="25" alt="Accepted to ICLR 2027"></a>
   <a href="https://huggingface.co/papers/2610.26860"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Top%203-Paper-ffd21e.svg?style=for-the-badge" height="25" alt="Hugging Face Daily Papers: Top 3 Paper of the Day"></a>
   <a href="https://huggingface.co/spaces/uclanlp/OpenVLHarness"><img src="https://img.shields.io/badge/Interactive-Demo-8a2f6f.svg?style=for-the-badge" height="25" alt="Interactive demo"></a>
   <a href="https://huggingface.co/datasets/uclanlp/OpenVLHarness-Evaluation-Datasets"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Evaluation-Datasets-f1b33c.svg?style=for-the-badge" height="25" alt="Evaluation datasets on Hugging Face"></a>
@@ -35,6 +36,7 @@
 <a id="news"></a>
 ## 📰 News
 
+- **2026-12-19:** We integrated new models: [GPT-6.3 Astra](docs/models.md#other-registered-models); [Gemini 4 Carbon, Neon and Hydrogen, Gemini Helium, and Gemini Flash](docs/models.md#connect-the-presets); [MiniMax M4](docs/models.md#connect-the-presets); and [Qwen4-Max](docs/models.md#qwen4).
 - **2026-12-17:** OpenVLHarness has been accepted to ICLR 2027. See you in San Francisco!
 - **2026-12-06:** We integrated new models and tool backends: [GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra](docs/models.md#other-registered-models); [Qwen4-35B-A3B](docs/models.md#qwen4); [Qwen3.5 (0.8B to 397B-A17B) and Qwen3.8-27B](docs/models.md#qwen35-and-qwen38), with official FP8 builds; [Kimi K3.1 Pro](docs/models.md#other-registered-models); and [VGGT-Omega](openvlharness/services/tools/depth_estimation/README.md#optional-vggt-omega-backend) as an optional backend for depth estimation and camera trajectory.
 - **2026-11-24:** [ToolSmith](toolsmith/), an automatic tool-generation framework for multimodal search agents built upon OpenVLHarness, is released. Welcome to try it out!
