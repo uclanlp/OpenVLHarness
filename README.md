@@ -35,6 +35,7 @@
 <a id="news"></a>
 ## 📰 News
 
+- **2026-12-17:** OpenVLHarness has been accepted to ICLR 2027. See you in San Francisco!
 - **2026-12-06:** We integrated new models and tool backends: [GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra](docs/models.md#other-registered-models); [Qwen4-35B-A3B](docs/models.md#qwen4); [Qwen3.5 (0.8B to 397B-A17B) and Qwen3.8-27B](docs/models.md#qwen35-and-qwen38), with official FP8 builds; [Kimi K3.1 Pro](docs/models.md#other-registered-models); and [VGGT-Omega](openvlharness/services/tools/depth_estimation/README.md#optional-vggt-omega-backend) as an optional backend for depth estimation and camera trajectory.
 - **2026-11-24:** [ToolSmith](toolsmith/), an automatic tool-generation framework for multimodal search agents built upon OpenVLHarness, is released. Welcome to try it out!
 - **2026-11-13:** We will give a [talk on OpenVLHarness](https://mp.weixin.qq.com/s/Y0SOJ3esuFWU0GnR2p6q5w) on Friday, November 13, 2026, 6–7 PM PST. [Register here](https://t.bilibili.com/1268243648604012563).
