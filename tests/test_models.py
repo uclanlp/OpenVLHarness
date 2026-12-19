@@ -265,6 +265,21 @@ class ModelParsingTests(unittest.TestCase):
                 self.assertEqual(history[0][field], "thought")
                 self.assertEqual(set(history[0]) & {"reasoning_content", "reasoning"}, {field})
 
+    def test_chat_tool_calls_go_back_with_the_providers_thought_signature(self):
+        # Gemini 3 and 4 sign each call in extra_content and reject a turn that drops it.
+        signed = {"id": "keep-id", "type": "function", "function": {"name": "Probe_Tool", "arguments": "{}"},
+                  "extra_content": {"google": {"thought_signature": "opaque=="}}}
+        plain = {"id": "plain-id", "function": {"name": "Probe_Tool", "arguments": "{}"}}
+        model = ModelAdapter({"alias": "gemini-4-carbon",
+                              "base": "https://fixture.invalid/v1beta/openai/chat/completions"})
+        for raw, expected in ((signed, {"google": {"thought_signature": "opaque=="}}), (plain, None)):
+            with self.subTest(signed=expected is not None):
+                text, calls, original = model.parse({"choices": [{"message": {"content": "", "tool_calls": [raw]}}]}, 0)
+                history = []
+                model.append_assistant_calls(history, text, calls, original)
+                self.assertEqual(history[0]["tool_calls"][0].get("extra_content"), expected)
+        self.assertEqual(model.endpoint, "https://fixture.invalid/v1beta/openai/chat/completions")
+
     def test_final_answer_policy_is_not_interchangeable(self):
         for protocol in ALIASES:
             model = adapter(protocol)

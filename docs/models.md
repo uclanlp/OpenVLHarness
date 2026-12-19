@@ -37,8 +37,11 @@ from the paper and have not been benchmarked:
 | [qwen38_27b.yaml](../configs/agent/qwen38_27b.yaml) | `qwen3.8-27b` | `Qwen/Qwen3.8-27B` | Chat Completions | thinking at medium effort; temperature 1.0, top_p 0.95, top_k 20, presence penalty 0, 32768 tokens |
 | [qwen4_35b_a3b.yaml](../configs/agent/qwen4_35b_a3b.yaml) | `qwen4-35b-a3b` | `Qwen/Qwen4-35B-A3B` | Chat Completions | thinking at high effort; temperature 1.0, top_p 0.95, top_k 20, presence penalty 0, 32768 tokens |
 | [kimi_k31_pro.yaml](../configs/agent/kimi_k31_pro.yaml) | `kimi-k3.1-pro` | `kimi-k3.1-pro` | Chat Completions | Moonshot's fixed sampling and default (max) effort, 65536 tokens |
+| [gemini_4_carbon.yaml](../configs/agent/gemini_4_carbon.yaml) | `gemini-4-carbon` | `gemini-4-carbon` | Chat Completions | Google's default sampling, high effort, 32768 tokens |
+| [minimax_m4.yaml](../configs/agent/minimax_m4.yaml) | `minimax-m4` | `MiniMax-M4` | Chat Completions | MiniMax's fixed sampling and default (max) effort, 65536 tokens |
+| [qwen4_max.yaml](../configs/agent/qwen4_max.yaml) | `qwen4-max` | `qwen4-max` | Chat Completions | Qwen's default sampling and effort (high), 65536 tokens |
 
-All four generate code with the orchestrator's own options (`generation: inherit`),
+All seven generate code with the orchestrator's own options (`generation: inherit`),
 because the fixed coding generator's temperature 0 and 4096-token cap do not suit
 models that reason before they answer, and Moonshot rejects temperature 0.
 
@@ -53,9 +56,12 @@ family:
 | Qwen3.5 | `qwen3.5-0.8b`, `qwen3.5-2b`, `qwen3.5-4b`, `qwen3.5-9b`, `qwen3.5-27b`, `qwen3.5-35b-a3b`, `qwen3.5-122b-a10b`, `qwen3.5-397b-a17b`, and the official FP8 builds of the last four (`-fp8` suffix) | `qwen35_9b.yaml` |
 | Qwen3.8 | `qwen3.8-27b`, `qwen3.8-27b-fp8` | `qwen38_27b.yaml` |
 | Qwen4 | `qwen4-35b-a3b`, `qwen4-35b-a3b-fp8` | `qwen4_35b_a3b.yaml` |
-| OpenAI GPT | `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.2`, `gpt-5.2-pro`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-6-luna`, `gpt-6-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, and the paper's snapshot `gpt-5-2025-08-07` | `gpt6_luna_paper.yaml` |
+| Qwen4 (Qwen's API) | `qwen4-max` | `qwen4_max.yaml` |
+| OpenAI GPT | `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.2`, `gpt-5.2-pro`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-6-luna`, `gpt-6-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra`, and the paper's snapshot `gpt-5-2025-08-07` | `gpt6_luna_paper.yaml` |
 | Kimi | `kimi-k3` | `kimi_k3_paper.yaml` |
 | Kimi | `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` | `kimi_k31_pro.yaml` |
+| Gemini | `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` | `gemini_4_carbon.yaml` |
+| MiniMax | `minimax-m4`, `minimax-m4-highspeed` | `minimax_m4.yaml` |
 
 To use one, copy the family's preset and change the orchestrator's `alias`; leave
 the auxiliary model on `qwen3-vl-8b-instruct`:
@@ -68,14 +74,15 @@ Options outside the family's list (for example `top_k` on a GPT model, or
 `temperature` on Kimi K3.1 Pro) fail when the configuration loads. The Qwen3.5,
 Qwen3.8 and Qwen4 aliases are not Qwen3-VL drop-ins: start from their own presets,
 because they need a different vLLM tool parser and system prompt (see
-[Qwen3.5 and Qwen3.8](#qwen35-and-qwen38) and [Qwen4](#qwen4)). Qwen4-Max is not
-registered because it is available only through Qwen's API, and no other Qwen4 size
-had been released by December 4, 2026. Qwen3.8-2.4T-A95B is not registered
+[Qwen3.5 and Qwen3.8](#qwen35-and-qwen38) and [Qwen4](#qwen4)). Qwen4-Max is
+available only through Qwen's API and is registered for it; no other Qwen4 model had
+been released by December 18, 2026. Qwen3.8-2.4T-A95B is not registered
 because it is text-only, and Qwen3.8-Flash-Next because vLLM 0.25 cannot serve its
 architecture. For the GPT models, keep `reasoning_effort` set: GPT-5.1,
 5.2 and 5.4 default to no reasoning, and GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Sol
 and GPT-6.2 Astra reject `none`. GPT-6.2 Sol and Astra also reject
-`service_tier: flex`. The `-pro` variants cost far more per token. `gpt-5-pro` is
+`service_tier: flex`. GPT-6.3 Astra (December 11, 2026) takes `low`, `medium`,
+`high`, `xhigh` or `max`. The `-pro` variants cost far more per token. `gpt-5-pro` is
 not registered because it accepts only `high` effort, while the coding generator
 requests `medium`. OpenAI's domain and trusted-access configurations (the
 `-healthcare` and `-law` variants, `gpt-6-cyber`, `gpt-6-rosalind`) are not
@@ -91,9 +98,11 @@ OpenAI shuts down `gpt-5` and the `gpt-5-2025-08-07` snapshot (used by
 The paper ran the six preset models and Qwen2.5-VL-7B-Instruct, which is not
 registered; the other aliases are registered from the providers' published model
 IDs and checked offline (request construction and configuration loading), not
-benchmarked. Every registered OpenAI alias also completed a live two-turn request
-on December 3, 2026: an image and one function tool, a tool call, then an image
-tool result and a tagged final answer. Qwen3.5-9B and Qwen3.8-27B were run the same
+benchmarked. Every OpenAI alias registered by December 3, 2026 also completed a live
+two-turn request that day: an image and one function tool, a tool call, then an image
+tool result and a tagged final answer. The aliases added on December 19, 2026
+(`gpt-6.3-astra` and the Gemini, MiniMax and Qwen4-Max aliases) are checked offline
+only, against recorded request and response shapes. Qwen3.5-9B and Qwen3.8-27B were run the same
 day against local vLLM servers ([Qwen3.5 and Qwen3.8](#qwen35-and-qwen38)). To add a
 model outside these families, register its served ID, API protocol, prompt bundle and
 supported options in the registry.
@@ -292,7 +301,10 @@ and video input with a 1M-token context: 35B parameters with 3B active, plus a 2
 n-gram embedding table that vLLM keeps in host memory. Its chat template writes tool
 calls in the same XML as Qwen3.5 and Qwen3.8, read by vLLM's `qwen4` tool and
 reasoning parsers. Qwen's recipe serves it from the `vllm/vllm-openai:qwen4` image
-(Docker, or another OCI runtime) rather than from a vLLM release. The same command
+(Docker, or another OCI runtime) rather than from a vLLM release. That image is built
+for CUDA 13.2, which needs NVIDIA driver R595 or later, or a supported earlier branch
+(R535, R570 or R580) with NVIDIA's `cuda-compat-13-2` package; it does not start on
+older drivers. The same command
 serves both builds:
 
 ```bash
@@ -390,6 +402,49 @@ with the orchestrator's options. Moonshot accepts images only as base64 data URL
 which is how the harness sends them, and rejects forcing a named tool while the model
 thinks; the presets use `tool_choice: auto`. The K3.1 Pro profile was checked offline
 and run live on December 3, 2026; it has not been benchmarked here.
+
+For Gemini on Google's API, keep the auxiliary variables pointing to Qwen and set the
+full endpoint (Google's OpenAI-compatible path ends in `/openai`, not `/v1`):
+
+```bash
+export MODEL_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+export MODEL_API_KEY="${GEMINI_API_KEY:?Set GEMINI_API_KEY in your environment}"
+```
+
+Gemini 3 and 4 always reason, and their reasoning counts against `max_tokens`.
+`reasoning_effort` takes `low`, `medium` or `high` on Gemini 4 Carbon and Gemini 3.8
+Flash; Gemini 4 Neon, Gemini 4 Hydrogen and Gemini Helium also take `xhigh`, and only
+Gemini Helium takes `minimal`. `none` is rejected: thinking cannot be turned off.
+Gemini signs each tool call (`extra_content.google.thought_signature`) and rejects
+the next request with HTTP 400 if a call comes back without it; the adapter sends
+every call back as Gemini returned it. Deprecated IDs (`gemini-4-argon`,
+`gemini-2.5-pro`, `gemini-2.5-flash`) and preview models are not registered.
+
+For MiniMax M4 on MiniMax's API, keep the auxiliary variables pointing to Qwen and set:
+
+```bash
+export MODEL_BASE_URL=https://api.minimax.io/v1
+export MODEL_API_KEY="${MINIMAX_API_KEY:?Set MINIMAX_API_KEY in your environment}"
+```
+
+MiniMax M4 (`minimax-m4`, and `minimax-m4-highspeed` at two to three times the
+output speed) always reasons: `reasoning_effort` takes `low`, `medium`, `high`,
+`xhigh` or `max` (the default), and `none` is rejected. MiniMax fixes temperature
+and top_p, so the profile accepts neither. Tool-call turns go back with their
+`reasoning_content`, as MiniMax asks. Its weights had not been released by
+December 18, 2026.
+
+For Qwen4-Max on Alibaba Cloud Model Studio (international), keep the auxiliary
+variables pointing to Qwen and set:
+
+```bash
+export MODEL_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+export MODEL_API_KEY="${DASHSCOPE_API_KEY:?Set DASHSCOPE_API_KEY in your environment}"
+```
+
+Qwen4-Max thinks by default; `reasoning_effort` takes `low`, `high` (the default) or
+`xhigh`, and Qwen maps `minimal`, `medium` and `max` onto those. Tool-call turns go
+back with their `reasoning_content`.
 
 Tool server addresses and search/storage credentials are configured separately;
 these model variables alone do not start the tool services.

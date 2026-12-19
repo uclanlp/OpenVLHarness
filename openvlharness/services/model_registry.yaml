@@ -49,6 +49,26 @@ templates:
     continue_empty_answer: true
     append_final_message: false
     context_error_fallback: true
+  # MiniMax M4 and Qwen4-Max through their providers' OpenAI-compatible Chat Completions
+  # APIs: the same contract as Kimi K3. Both always return their thinking in
+  # reasoning_content, and tool-call turns go back with it.
+  minimax: &minimax
+    <<: *kimi_k3
+  qwen_api: &qwen_api
+    <<: *kimi_k3
+  # Gemini through Google's OpenAI-compatible Chat Completions endpoint
+  # (https://generativelanguage.googleapis.com/v1beta/openai/chat/completions). Gemini 3
+  # and 4 always reason and sign each tool call; the call goes back with its signature.
+  gemini: &gemini
+    prompt_bundle: openai_v1
+    adapter: chat_completions
+    final_answer: answer_tag
+    context_policy: provider_enforced
+    extra_final_request: true
+    continue_empty_answer: true
+    append_final_message: false
+    context_error_fallback: true
+    allowed_options: [max_tokens, temperature, top_p, reasoning_effort]
   openai_responses: &openai_responses
     prompt_bundle: openai_v1
     adapter: responses
@@ -148,8 +168,8 @@ profiles:
     <<: *qwen3_native_tools
     model_id: Qwen/Qwen3.8-27B-FP8
 
-  # Qwen4-35B-A3B (released 2026-12-04) and its official FP8 build. Qwen4-Max is API-only,
-  # and no other Qwen4 size has been released.
+  # Qwen4-35B-A3B (released 2026-12-04) and its official FP8 build. Qwen4-Max is API-only
+  # (registered below), and no other Qwen4 model had been released by 2026-12-18.
   qwen4-35b-a3b:
     <<: *qwen4_native_tools
     model_id: Qwen/Qwen4-35B-A3B
@@ -170,6 +190,9 @@ profiles:
   gpt-6-astra:
     <<: *openai_responses
     model_id: gpt-6-astra
+  gpt-6.3-astra:
+    <<: *openai_responses
+    model_id: gpt-6.3-astra
   gpt-6.2-astra:
     <<: *openai_responses
     model_id: gpt-6.2-astra
@@ -246,4 +269,53 @@ profiles:
   kimi-k3.1-pro-highspeed:
     <<: *kimi_k3
     model_id: kimi-k3.1-pro-highspeed
+    allowed_options: [max_tokens, reasoning_effort]
+
+  # Gemini 4 and the current Gemini 3.x Flash models, all with image input and function
+  # calling. Thinking cannot be turned off; reasoning_effort levels differ by model
+  # (docs/models.md). Deprecated IDs (gemini-4-argon, gemini-2.5-pro, gemini-2.5-flash)
+  # and previews are not registered.
+  gemini-4-carbon:
+    <<: *gemini
+    model_id: gemini-4-carbon
+  gemini-4-neon:
+    <<: *gemini
+    model_id: gemini-4-neon
+  gemini-4-hydrogen:
+    <<: *gemini
+    model_id: gemini-4-hydrogen
+  gemini-helium:
+    <<: *gemini
+    model_id: gemini-helium
+  gemini-3.8-flash:
+    <<: *gemini
+    model_id: gemini-3.8-flash
+  gemini-3.6-flash:
+    <<: *gemini
+    model_id: gemini-3.6-flash
+  gemini-3.5-flash-lite:
+    <<: *gemini
+    model_id: gemini-3.5-flash-lite
+  gemini-3.1-flash-lite:
+    <<: *gemini
+    model_id: gemini-3.1-flash-lite
+
+  # Qwen4-Max through Alibaba Cloud Model Studio's OpenAI-compatible API (international:
+  # https://dashscope-intl.aliyuncs.com/compatible-mode/v1). reasoning_effort: low, high
+  # (default) or xhigh; Qwen maps minimal, medium and max onto those.
+  qwen4-max:
+    <<: *qwen_api
+    model_id: qwen4-max
+    allowed_options: [max_tokens, temperature, top_p, presence_penalty, reasoning_effort]
+
+  # MiniMax M4 through MiniMax's OpenAI-compatible API (https://api.minimax.io/v1). It
+  # always reasons (none is rejected) and fixes temperature and top_p, so it takes no
+  # sampling options. reasoning_effort: low, medium, high, xhigh or max (default).
+  minimax-m4:
+    <<: *minimax
+    model_id: MiniMax-M4
+    allowed_options: [max_tokens, reasoning_effort]
+  minimax-m4-highspeed:
+    <<: *minimax
+    model_id: MiniMax-M4-Highspeed
     allowed_options: [max_tokens, reasoning_effort]

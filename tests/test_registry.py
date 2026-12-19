@@ -85,7 +85,8 @@ class RegistryTests(unittest.TestCase):
             ModelAdapter({"alias": "qwen3.5-9b", "base": "http://fixture.invalid", "return_token_ids": False})
 
     def test_qwen4_uses_the_native_tool_contract_with_the_compat_tokenizer(self):
-        family = [alias for alias in REGISTRY if alias.startswith("qwen4-")]
+        # The open-weight builds served with vLLM; qwen4-max is Qwen's API model.
+        family = [alias for alias in REGISTRY if alias.startswith("qwen4-") and REGISTRY[alias]["model_id"].startswith("Qwen/")]
         self.assertEqual(family, ["qwen4-35b-a3b", "qwen4-35b-a3b-fp8"])
         reference = {k: v for k, v in load_profile("qwen3.8-27b").items() if k != "model_id"}
         for alias in family:
@@ -127,7 +128,7 @@ class RegistryTests(unittest.TestCase):
                     self.assertEqual(adapter.payload([])["reasoning"], {"effort": "high"})
 
     def test_current_openai_models_are_registered(self):
-        for alias in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol"):
+        for alias in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol"):
             with self.subTest(alias=alias):
                 self.assertEqual(REGISTRY[alias]["model_id"], alias)
                 self.assertEqual(REGISTRY[alias]["adapter"], "responses")
@@ -140,6 +141,45 @@ class RegistryTests(unittest.TestCase):
             ModelAdapter({"alias": "gpt-6-astra", "base": "https://fixture.invalid", "service_tier": "cheap"})
         with self.assertRaisesRegex(ValueError, "Unsupported options"):
             ModelAdapter({"alias": "kimi-k3", "base": "https://fixture.invalid", "service_tier": "flex"})
+
+    def test_gemini_profiles_share_one_chat_contract_without_vllm_or_openai_options(self):
+        gemini = [alias for alias in REGISTRY if alias.startswith("gemini")]
+        self.assertGreaterEqual(len(gemini), 8)
+        reference = {k: v for k, v in load_profile("gemini-4-carbon").items() if k != "model_id"}
+        self.assertEqual((reference["adapter"], reference["prompt_bundle"], reference["context_policy"]),
+                         ("chat_completions", "openai_v1", "provider_enforced"))
+        base = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        for alias in gemini:
+            with self.subTest(alias=alias):
+                self.assertEqual({k: v for k, v in load_profile(alias).items() if k != "model_id"}, reference)
+                adapter = ModelAdapter({"alias": alias, "base": base, "max_tokens": 32768,
+                                        "temperature": 1.0, "reasoning_effort": "high"})
+                self.assertEqual(adapter.endpoint, base)
+                payload = adapter.payload([{"role": "user", "content": "hi"}])
+                self.assertEqual({k: payload[k] for k in ("model", "max_tokens", "temperature", "reasoning_effort")},
+                                 {"model": alias, "max_tokens": 32768, "temperature": 1.0, "reasoning_effort": "high"})
+                for option in ({"top_k": 20}, {"presence_penalty": 0.0}, {"service_tier": "flex"}):
+                    with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Unsupported options"):
+                        ModelAdapter({"alias": alias, "base": base, **option})
+
+    def test_minimax_m4_and_qwen4_max_follow_the_kimi_contract(self):
+        shared = lambda alias: {k: v for k, v in load_profile(alias).items() if k not in {"model_id", "allowed_options"}}
+        for alias, model_id, base in (("minimax-m4", "MiniMax-M4", "https://api.minimax.io/v1"),
+                                      ("minimax-m4-highspeed", "MiniMax-M4-Highspeed", "https://api.minimax.io/v1"),
+                                      ("qwen4-max", "qwen4-max", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")):
+            with self.subTest(alias=alias):
+                self.assertEqual(shared(alias), shared("kimi-k3"))
+                adapter = ModelAdapter({"alias": alias, "base": base, "max_tokens": 65536, "reasoning_effort": "high"})
+                self.assertEqual(adapter.endpoint, base + "/chat/completions")
+                payload = adapter.payload([{"role": "user", "content": "hi"}])
+                self.assertEqual((payload["model"], payload["reasoning_effort"]), (model_id, "high"))
+                for option in ({"top_k": 20}, {"service_tier": "flex"}):
+                    with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Unsupported options"):
+                        ModelAdapter({"alias": alias, "base": base, **option})
+        # MiniMax fixes temperature and top_p and rejects other values.
+        for option in ({"temperature": 1.0}, {"top_p": 0.95}):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Unsupported options"):
+                ModelAdapter({"alias": "minimax-m4", "base": "https://api.minimax.io/v1", **option})
 
     def test_kimi_sends_reasoning_effort_top_level_and_rejects_vllm_options(self):
         adapter = ModelAdapter({"alias": "kimi-k3", "base": "https://fixture.invalid/v1",
