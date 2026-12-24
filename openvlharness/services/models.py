@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 import requests
 import yaml
+from . import claude_messages as claude
 from .http import retry_with_exponential_backoff, raise_for_status_with_detail
 from .raw_trace import RawTraceExportError, build_raw_trace_from_tokens
 
@@ -81,14 +82,18 @@ def _check_complete(response, text, protocol):
     if protocol == "responses":
         reason = (response.get("incomplete_details") or {}).get("reason") or "unknown"
         stopped = reason if response.get("status") == "incomplete" else None
+    elif protocol == "messages":
+        stopped = claude.incomplete_reason(response)
     else:
         reason = ((response.get("choices") or [{}])[0] or {}).get("finish_reason")
         stopped = reason if reason in ("length", "content_filter") else None
-    if stopped in ("max_output_tokens", "length"):
+    if stopped in ("max_output_tokens", "length", "max_tokens"):
         raise IncompleteReply(f"the reply stopped at its token limit ({stopped}); raise its max_tokens (in the "
                               "ToolSmith pipeline, a new max_tokens retries what failed, as --retry-failed does)")
     if stopped == "content_filter":
         raise IncompleteReply("the provider's content filter stopped the reply (content_filter)")
+    if stopped == "refusal":
+        raise IncompleteReply("the model declined the request (refusal)")
     if stopped:
         raise IncompleteReply(f"the reply is incomplete ({stopped})")
     if not (text or "").strip():
@@ -107,6 +112,10 @@ class AuxiliaryModel:
         self.model = self.adapter.model
         self.base_url = self.adapter.base
         self.api_key = self.adapter.key
+        if self.adapter.protocol == "messages":
+            # Claude goes through the adapter, whose Anthropic SDK client also retries.
+            self.client = None
+            return
         # The auxiliary SDK client defaults to two retries for transient failures.
         # Protocol encoding and payload options come from the registered adapter.
         from openai import OpenAI, Timeout
@@ -130,8 +139,9 @@ class AuxiliaryModel:
                 provider's content filter or anything else stopped, or that holds no
                 text, instead of returning what it holds.
             **generation_kwargs: max_tokens, temperature and top_p. Defaults are
-                8192, 0.0 and 1.0. Responses uses medium reasoning; Chat Completions
-                applies sampling options and disables template thinking.
+                8192, 0.0 and 1.0. Responses and Messages (Claude) use medium effort
+                and ignore sampling, which Claude rejects; Chat Completions applies
+                sampling options and disables template thinking.
 
         Returns:
             Assistant text extracted from the provider response.
@@ -148,7 +158,7 @@ class AuxiliaryModel:
         budget = generation_kwargs.pop("max_tokens", 8192)
         temperature = generation_kwargs.pop("temperature", 0.0)
         top_p = generation_kwargs.pop("top_p", 1.0)
-        if self.adapter.protocol == "responses":
+        if self.adapter.protocol in ("responses", "messages"):
             options = {"max_tokens": budget, "reasoning_effort": "medium"}
             if self.adapter.options.get("service_tier"):
                 options["service_tier"] = self.adapter.options["service_tier"]
@@ -159,6 +169,12 @@ class AuxiliaryModel:
                        "chat_template_kwargs": {"enable_thinking": False}}
         if generation_kwargs:
             raise ValueError(f"Unsupported auxiliary generation options: {sorted(generation_kwargs)}")
+        if self.adapter.protocol == "messages":
+            response = self.adapter.request(messages, options=options)
+            text = self.adapter.parse(response, 0)[0]
+            if require_complete:
+                _check_complete(response, text, "messages")
+            return text
         payload = self.adapter.payload(messages, options=options)
         if self.adapter.protocol == "responses":
             response = self.client.responses.create(**payload).model_dump()
@@ -178,7 +194,8 @@ class ModelAdapter:
 
     The adapter owns transport options, tool-call parsing, context handling and
     Qwen raw trace reconstruction. Profile configuration determines whether the
-    provider uses Chat Completions or Responses.
+    provider uses Chat Completions, Responses or Anthropic's Messages API (Claude,
+    encoded by claude_messages).
     """
     def __init__(self, config, *, max_context_length=None, requester=None):
         """Validate model configuration and resolve its endpoint without sending requests.
@@ -209,13 +226,15 @@ class ModelAdapter:
         if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.query or parsed.fragment or parsed.username is not None:
             raise ValueError("Model base must be an HTTP(S) URL")
         trimmed = self.base.rstrip("/")
-        suffix = "/chat/completions" if self.protocol == "chat_completions" else "/responses"
+        suffix = {"chat_completions": "/chat/completions", "responses": "/responses"}.get(self.protocol, "/messages")
         if trimmed.endswith(suffix):
             self.endpoint = trimmed
-        elif trimmed.endswith(("/responses", "/chat/completions")):
+        elif trimmed.endswith(("/responses", "/chat/completions", "/messages")):
             raise ValueError(f"Model endpoint does not match profile protocol {self.protocol}")
         else:
             self.endpoint = trimmed + ("" if trimmed.endswith("/v1") else "/v1") + suffix
+        # The Anthropic SDK takes the API root and adds /v1/messages itself.
+        self.sdk_base = self.endpoint[:-len("/v1/messages")] if self.endpoint.endswith("/v1/messages") else self.endpoint
         self.key = config.get("key", "")
         self.timeout = config.get("timeout", 600)
         self.retry = config.get("retry", 8)
@@ -229,6 +248,10 @@ class ModelAdapter:
         # Union of provider effort levels; each model accepts a subset and rejects the rest.
         if self.options.get("reasoning_effort", "medium") not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
             raise ValueError("Unsupported reasoning_effort")
+        if self.protocol == "messages" and self.options.get("reasoning_effort", "medium") not in claude.EFFORTS:
+            raise ValueError(f"Unsupported reasoning_effort for {self.model}: Claude takes {', '.join(claude.EFFORTS)}")
+        if type(self.options.get("workspace_id", "")) is not str:
+            raise ValueError("workspace_id must be a string")
         if self.options.get("service_tier", "auto") not in {"auto", "default", "flex", "priority"}:
             raise ValueError("Unsupported service_tier")
         if type(self.options.get("return_token_ids", False)) is not bool:
@@ -257,6 +280,7 @@ class ModelAdapter:
         self.requester = requester
         self.json_schema = []
         self.counting_available = False
+        self._client = None  # Anthropic SDK client, created at the first Messages request
 
     def load_tokenizer(self):
         """Load the profile's tokenizer when context counting or raw export needs it.
@@ -308,6 +332,8 @@ class ModelAdapter:
         """Copy a chat-style message into the configured provider's native representation."""
         if self.protocol == "chat_completions":
             return cp.deepcopy(message)
+        if self.protocol == "messages":
+            return claude.encode_message(message)
         return {"type": "message", "role": message["role"],
                 "content": self._content_to_responses_parts(message.get("content"), message["role"])}
 
@@ -324,10 +350,13 @@ class ModelAdapter:
 
         Returns:
             A provider-native JSON mapping. Responses requests disable storage and
-            translate output limits, reasoning options and function schemas.
+            translate output limits, reasoning options and function schemas; Messages
+            requests are built by claude_messages.payload.
         """
         options = cp.deepcopy(self.options if options is None else options)
         options.setdefault("max_tokens", self.max_tokens)
+        if self.protocol == "messages":
+            return claude.payload(self.model, messages, tools, tool_choice, options)
         if self.protocol == "chat_completions":
             payload = {"model": self.model, "messages": cp.deepcopy(messages), **options}
             if seed is not None:
@@ -378,6 +407,11 @@ class ModelAdapter:
         payload = self.payload(messages, tools, tool_choice, options=options, seed=seed)
         if self.requester:
             response = self.requester(payload)
+        elif self.protocol == "messages":
+            if self._client is None:
+                self._client = claude.client(self.sdk_base, self.key, self.timeout, self.retry,
+                                             self.options.get("workspace_id"))
+            response = claude.send(self._client, payload, self.endpoint)
         else:
             def once():
                 headers = {"Content-Type": "application/json"}
@@ -401,14 +435,17 @@ class ModelAdapter:
 
         Returns:
             A (text, calls, original_message) tuple. original_message is present for
-            Chat Completions only. Invalid tool arguments and multiple calls become
-            per-call parse_error records so the agent can return structured feedback.
+            Chat Completions, and the reply's content blocks for Messages. Invalid tool
+            arguments and multiple calls become per-call parse_error records so the
+            agent can return structured feedback.
 
         Raises:
             RuntimeError: The response is not an object or lacks required protocol fields.
         """
         if not isinstance(response, dict):
             raise RuntimeError("Model response must be an object")
+        if self.protocol == "messages":
+            return claude.parse(response, turn_idx, self.logger)
         if self.protocol == "chat_completions":
             choices = response.get("choices")
             if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -432,6 +469,11 @@ class ModelAdapter:
 
     def append_assistant_calls(self, messages, text, calls, original):
         """Append native assistant tool-call items to history, preserving call IDs."""
+        if self.protocol == "messages":
+            # The whole reply goes back unchanged: Claude's thinking blocks are bound to
+            # the conversation and checked on every later request.
+            messages.append({"role": "assistant", "content": cp.deepcopy(original)})
+            return
         if self.protocol == "chat_completions":
             message = {"role": "assistant", "content": original.get("content") or "",
                        "tool_calls": [call["assistant_tool_call"] for call in calls]}
@@ -451,9 +493,17 @@ class ModelAdapter:
 
         Chat Completions receives a tool acknowledgment followed by deferred user
         evidence on success. Responses receives a function_call_output containing
-        the result evidence or structured failure.
+        the result evidence or structured failure, and Messages a user turn holding a
+        tool_result block with the evidence (text and images) or the failure.
         """
         evidence = result.evidence
+        if self.protocol == "messages":
+            block = {"type": "tool_result", "tool_use_id": call["id"]}
+            if result.ok:
+                block["content"] = claude.content_blocks(evidence) or "ok"
+            else:
+                block.update(content=failure_text(result.payload), is_error=True)
+            return [{"role": "user", "content": [block]}], []
         content = evidence[0]["text"] if len(evidence) == 1 and evidence[0].get("type") == "text" else evidence
         deferred = {"role": "user", "content": content} if result.ok else None
         if self.protocol == "responses":
@@ -472,13 +522,13 @@ class ModelAdapter:
     def generate_text(self, messages, *, max_tokens=4096, inherit_options=False):
         """Generate text without tools from chat-style messages.
 
-        Uses temperature zero for Chat Completions and medium reasoning for
-        Responses. max_tokens limits the output; provider failures propagate.
+        Uses temperature zero for Chat Completions and medium effort for Responses
+        and Messages. max_tokens limits the output; provider failures propagate.
         inherit_options instead sends this adapter's configured options (output
         cap, reasoning effort, service tier, sampling) and ignores max_tokens.
         """
         options = cp.deepcopy(self.options) if inherit_options else {"max_tokens": max_tokens}
-        if self.protocol == "responses":
+        if self.protocol in ("responses", "messages"):
             if not inherit_options:
                 options["reasoning_effort"] = "medium"
             messages = [self.encode_message(m) for m in messages]
