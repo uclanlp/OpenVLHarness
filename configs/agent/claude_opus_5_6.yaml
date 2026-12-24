@@ -1,0 +1,101 @@
+# Claude Opus 5.6 orchestrator through Anthropic's Messages API. Not a paper preset.
+# Install the SDK with pip install -e '.[claude]'. Set MODEL_BASE_URL to
+# https://api.anthropic.com and MODEL_API_KEY to an Anthropic API key; with
+# MODEL_API_KEY=EMPTY the SDK uses ANTHROPIC_API_KEY or an `ant auth login` sign-in.
+# An API key that is not scoped to one workspace also needs the orchestrator option
+# workspace_id (the ID from the Console). Claude always thinks; reasoning_effort (low,
+# medium, high, xhigh or max) sets how much, and thinking counts against max_tokens
+# (Opus 5.6 allows up to 128000). Medium is Opus 5.6's own default. Sampling options
+# are rejected. Opus 5.6 needs an organization with 30-day data retention; under zero
+# data retention use claude-opus-5-5. For another Claude model, change the alias.
+# The Anthropic SDK retries orchestrator requests up to 8 times on connection errors,
+# HTTP 408, 409, 429 and 5xx; tool-router requests retry as in the other presets.
+# The auxiliary model uses retry: 2.
+agent_name: MainAgent
+agent_config_version: paper_v1
+agent:
+  model_service: orchestrator
+  max_iterations: 15
+  max_context_length: 1000000
+  tool_choice: auto
+  paired_sampling_seed: false
+memory:
+  emit_policy: always
+  modules:
+  - name: image
+  - name: tool_context
+  - name: url
+    webpage_env_update_limit: 20
+capabilities:
+  registries:
+  - paper
+  tools:
+    grounding:
+      backend: sam3_segment
+    text_search:
+      backend: serper_text_search
+    image_search:
+      backend: serper_image_search
+    web_visit:
+      backend: serper_webpage_visit
+    ocr:
+      backend: ocr
+    depth:
+      backend: depth_estimation
+    camera_pose:
+      backend: camera_trajectory
+    zoom:
+      backend: zoom_in_image_by_bbox
+    coding:
+      generator: python_coding_agent
+      executor: python_executor_local
+services:
+  client:
+    base_url: ${TOOL_SERVER_URL}
+    timeout_seconds: 2400
+    retry: 8
+  server:
+    host: 127.0.0.1
+    port: 8101
+    registration: configured_only
+  tools:
+    sam3_segment:
+      server_url: ${SAM3_SERVER_URL}
+    ocr:
+      server_url: ${OCR_SERVER_URL}
+    # Depth and camera trajectory share one DA3 server.
+    depth_estimation: &da3_server
+      server_url: ${DEPTH_ESTIMATION_SERVER_URL}
+    camera_trajectory: *da3_server
+    serper_text_search:
+      model_service: auxiliary
+    serper_image_search:
+      model_service: auxiliary
+    serper_webpage_visit:
+      model_service: auxiliary
+    zoom_in_image_by_bbox: {}
+    python_coding_agent:
+      model_service: orchestrator
+      context: fresh
+      # Code generation uses the orchestrator's options (output cap, sampling, reasoning
+      # effort, timeout): the fixed generator's temperature 0 and 4096-token cap do not
+      # suit a model that reasons before it answers.
+      generation: inherit
+    python_executor_local:
+      transport: local
+      timeout_seconds: 30
+  models:
+    orchestrator:
+      alias: claude-opus-5-6
+      base: ${MODEL_BASE_URL}
+      key: ${MODEL_API_KEY}
+      max_tokens: 32000
+      reasoning_effort: medium
+      timeout: 1800
+      retry: 8
+    auxiliary:
+      alias: qwen3-vl-8b-instruct
+      base: ${AUXILIARY_MODEL_BASE_URL}
+      key: ${AUXILIARY_MODEL_API_KEY}
+      timeout: 600
+      retry: 2

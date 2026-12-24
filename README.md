@@ -36,6 +36,7 @@
 <a id="news"></a>
 ## 📰 News
 
+- **2026-12-24:** We integrated [Claude](docs/models.md#connect-the-presets) through Anthropic's Messages API: Claude Fable 5 to 5.2, Mythos 5 to 5.2, Opus 5 to 5.6, Sonnet 5 to 5.6 and Haiku 5.5.
 - **2026-12-19:** We integrated new models: [GPT-6.3 Astra](docs/models.md#other-registered-models); [Gemini 4 Carbon, Neon and Hydrogen, Gemini Helium, and Gemini Flash](docs/models.md#connect-the-presets); [MiniMax M4](docs/models.md#connect-the-presets); and [Qwen4-Max](docs/models.md#qwen4).
 - **2026-12-17:** OpenVLHarness has been accepted to ICLR 2027. See you in San Francisco!
 - **2026-12-06:** We integrated new models and tool backends: [GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra](docs/models.md#other-registered-models); [Qwen4-35B-A3B](docs/models.md#qwen4); [Qwen3.5 (0.8B to 397B-A17B) and Qwen3.8-27B](docs/models.md#qwen35-and-qwen38), with official FP8 builds; [Kimi K3.1 Pro](docs/models.md#other-registered-models); and [VGGT-Omega](openvlharness/services/tools/depth_estimation/README.md#optional-vggt-omega-backend) as an optional backend for depth estimation and camera trajectory.
