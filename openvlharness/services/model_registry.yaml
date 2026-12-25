@@ -84,8 +84,10 @@ templates:
   # thinks (adaptively); reasoning_effort (low, medium, high, xhigh or max) sets how much,
   # and sampling options are rejected. Each turn goes back unchanged, thinking included,
   # so the policy matches openai_responses: no extra text-only request, which would
-  # follow an appended assistant turn. workspace_id is for an API key not scoped to one
-  # workspace.
+  # follow an appended assistant turn. fallbacks: default re-runs a request declined by
+  # Claude's safety classifiers on Anthropic's recommended model for that category;
+  # none keeps every answer on the named model. workspace_id is for an API key not
+  # scoped to one workspace.
   claude: &claude
     prompt_bundle: openai_v1
     adapter: messages
@@ -95,7 +97,8 @@ templates:
     continue_empty_answer: false
     append_final_message: true
     context_error_fallback: false
-    allowed_options: [max_tokens, reasoning_effort, workspace_id]
+    fallbacks: default
+    allowed_options: [max_tokens, reasoning_effort, fallbacks, workspace_id]
 
 profiles:
   # Qwen3-VL Instruct models served with vLLM (hermes tool parser). Raw trace export
@@ -341,6 +344,7 @@ profiles:
   # open only to organizations verified by Anthropic. Claude Fable 5.2 and Opus 5.6
   # need an organization with 30-day data retention (not zero data retention).
   # Default effort: medium on Opus 5.6 and 5.5, Sonnet 5.6 and Haiku 5.5, high otherwise.
+  # Claude Haiku 5.5 has no server-side fallback.
   claude-fable-5-2:
     <<: *claude
     model_id: claude-fable-5-2
@@ -380,3 +384,4 @@ profiles:
   claude-haiku-5-5:
     <<: *claude
     model_id: claude-haiku-5-5
+    fallbacks: none

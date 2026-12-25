@@ -252,6 +252,10 @@ class ModelAdapter:
             raise ValueError(f"Unsupported reasoning_effort for {self.model}: Claude takes {', '.join(claude.EFFORTS)}")
         if type(self.options.get("workspace_id", "")) is not str:
             raise ValueError("workspace_id must be a string")
+        if self.protocol == "messages":
+            self.options.setdefault("fallbacks", self.profile.get("fallbacks", "none"))
+            if self.options["fallbacks"] not in claude.FALLBACK_MODES:
+                raise ValueError("fallbacks must be 'default' or 'none'")
         if self.options.get("service_tier", "auto") not in {"auto", "default", "flex", "priority"}:
             raise ValueError("Unsupported service_tier")
         if type(self.options.get("return_token_ids", False)) is not bool:
@@ -356,6 +360,7 @@ class ModelAdapter:
         options = cp.deepcopy(self.options if options is None else options)
         options.setdefault("max_tokens", self.max_tokens)
         if self.protocol == "messages":
+            options.setdefault("fallbacks", self.options["fallbacks"])
             return claude.payload(self.model, messages, tools, tool_choice, options)
         if self.protocol == "chat_completions":
             payload = {"model": self.model, "messages": cp.deepcopy(messages), **options}
@@ -470,9 +475,10 @@ class ModelAdapter:
     def append_assistant_calls(self, messages, text, calls, original):
         """Append native assistant tool-call items to history, preserving call IDs."""
         if self.protocol == "messages":
-            # The whole reply goes back unchanged: Claude's thinking blocks are bound to
-            # the conversation and checked on every later request.
-            messages.append({"role": "assistant", "content": cp.deepcopy(original)})
+            # The whole reply goes back unchanged (Claude's thinking blocks are bound to
+            # the conversation and checked on every later request), except for what a
+            # fallback mid-reply requires to be left out.
+            messages.append({"role": "assistant", "content": claude.echo_content(original)})
             return
         if self.protocol == "chat_completions":
             message = {"role": "assistant", "content": original.get("content") or "",
@@ -487,6 +493,13 @@ class ModelAdapter:
             messages.extend(call["function_call_item"] for call in calls)
             if text and len(calls) == 1:
                 messages.append(self.encode_message({"role": "assistant", "content": text}))
+
+    def fallback_info(self, response):
+        """Return a record of the fallback model that served a reply, or None.
+
+        Only Messages (Claude) replies can come from a fallback model.
+        """
+        return claude.fallback_info(response) if self.protocol == "messages" else None
 
     def result_messages(self, call, result):
         """Render a capability outcome into immediate and deferred message lists.

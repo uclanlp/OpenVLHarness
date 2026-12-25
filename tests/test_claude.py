@@ -26,6 +26,13 @@ CLAUDE = ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-myth
           "claude-mythos-5", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6",
           "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5"]
 THINKING = {"type": "thinking", "thinking": "The user asks for a count.", "signature": "c2lnbmF0dXJl"}
+FALLBACK = {"type": "fallback", "from": {"model": "claude-opus-5-6"}, "to": {"model": "claude-opus-5"},
+            "trigger": {"type": "refusal", "category": "cyber"}}
+
+
+def iteration(kind, model, output_tokens):
+    return {"type": kind, "model": model, "input_tokens": 10, "output_tokens": output_tokens,
+            "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
 
 
 def data_url(image, kind):
@@ -92,14 +99,16 @@ def agent(replies, probe=None, alias="claude-opus-5-6", **kwargs):
 
 class RegistryTests(unittest.TestCase):
     def test_every_claude_model_since_claude_5_shares_one_messages_contract(self):
-        reference = {k: v for k, v in load_profile("claude-opus-5-6").items() if k != "model_id"}
+        own = ("model_id", "fallbacks")
+        reference = {k: v for k, v in load_profile("claude-opus-5-6").items() if k not in own}
         self.assertEqual((reference["adapter"], reference["prompt_bundle"], reference["final_answer"]),
                          ("messages", "openai_v1", "answer_tag_or_text"))
         for alias in CLAUDE:
             with self.subTest(alias=alias):
                 profile = load_profile(alias)
                 self.assertEqual(profile["model_id"], alias)
-                self.assertEqual({k: v for k, v in profile.items() if k != "model_id"}, reference)
+                self.assertEqual({k: v for k, v in profile.items() if k not in own}, reference)
+                self.assertEqual(profile["fallbacks"], "none" if alias == "claude-haiku-5-5" else "default")
 
     def test_endpoint_accepts_the_api_root_v1_or_full_path(self):
         for base in ("https://api.anthropic.com", "https://api.anthropic.com/", "https://api.anthropic.com/v1",
@@ -141,11 +150,39 @@ class EncodingTests(unittest.TestCase):
             "output_config": {"effort": "high"},
             "tools": [{"name": "Probe_Tool", "description": "Offline perception probe",
                        "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}],
-            "tool_choice": {"type": "auto", "disable_parallel_tool_use": True}})
+            "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
+            "betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"})
         self.assertEqual(adapter.payload(history, [Probe().public_schema()], "none")["tool_choice"], {"type": "none"})
         self.assertEqual(adapter.payload(history, [Probe().public_schema()], "required")["tool_choice"],
                          {"type": "any", "disable_parallel_tool_use": True})
         self.assertFalse({"tools", "tool_choice", "seed"} & set(adapter.payload(history, None, "none", seed=3)))
+
+    def test_fallbacks_are_on_except_on_haiku_and_can_be_turned_off(self):
+        for alias in CLAUDE:
+            with self.subTest(alias=alias):
+                payload = ModelAdapter({"alias": alias, "base": "https://api.anthropic.com"}).payload([])
+                if alias == "claude-haiku-5-5":
+                    self.assertFalse({"betas", "fallbacks"} & set(payload))
+                else:
+                    self.assertEqual((payload["betas"], payload["fallbacks"]), ([claude.FALLBACK_BETA], "default"))
+        off = ModelAdapter({"alias": "claude-opus-5-6", "base": "https://api.anthropic.com", "fallbacks": "none"})
+        self.assertFalse({"betas", "fallbacks"} & set(off.payload([])))
+        for bad in ([{"model": "claude-opus-4-8"}], "on", True):
+            with self.subTest(value=bad), self.assertRaisesRegex(ValueError, "fallbacks must be"):
+                ModelAdapter({"alias": "claude-opus-5-6", "base": "https://api.anthropic.com", "fallbacks": bad})
+
+    def test_fallback_reply_goes_back_without_the_declined_models_thinking_and_calls(self):
+        content = [copy.deepcopy(THINKING), {"type": "text", "text": "Counting the "},
+                   {"type": "tool_use", "id": "toolu_0", "name": "Probe_Tool", "input": {"query": "declined"}},
+                   {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}},
+                   {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []},
+                   {"type": "server_tool_use", "id": "srvtoolu_2", "name": "web_search", "input": {}},
+                   copy.deepcopy(FALLBACK), {"type": "thinking", "thinking": "Continue.", "signature": "b3RoZXI="},
+                   {"type": "text", "text": "birds."}]
+        self.assertEqual([b.get("id") or b["type"] for b in claude.echo_content(content)],
+                         ["text", "srvtoolu_1", "web_search_tool_result", "fallback", "thinking", "text"])
+        self.assertEqual(claude.echo_content(reply("x")["content"]), reply("x")["content"])
+        self.assertIsNone(claude.fallback_info(reply("x")))
 
     def test_resize_rule_matches_anthropics_reference_examples(self):
         self.assertEqual(claude.resized_size(1075, 1520, 1568, 1568), (924, 1307))
@@ -194,6 +231,36 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(result["extra_records"]["usage"]["total"]["input_tokens"], 20)
         self.assertEqual(result["extra_records"]["trajectory"]["messages"][-1],
                          {"role": "assistant", "content": [{"type": "text", "text": "<answer>2</answer>"}]})
+        self.assertFalse(any("fallback" in turn for turn in result["extra_records"]["trajectory"]["chat_history"]))
+
+    def test_fallback_turns_are_recorded_and_only_the_fallback_models_call_runs(self):
+        declined = [copy.deepcopy(THINKING), {"type": "text", "text": "Counting the "},
+                    {"type": "tool_use", "id": "toolu_0", "name": "Probe_Tool", "input": {"query": "declined"}}]
+        served = [copy.deepcopy(FALLBACK), {"type": "thinking", "thinking": "Continue.", "signature": "b3RoZXI="},
+                  {"type": "text", "text": "birds."},
+                  {"type": "tool_use", "id": "toolu_1", "name": "Probe_Tool", "input": {"query": "count"}}]
+        first = dict(reply(), content=declined + served, model="claude-opus-5", stop_reason="tool_use",
+                     usage={"input_tokens": 10, "output_tokens": 6, "iterations": [
+                         iteration("message", "claude-opus-5-6", 4), iteration("fallback_message", "claude-opus-5", 6)]})
+        # Later turns go straight to the fallback model, with no fallback block.
+        sticky = dict(reply("<answer>2</answer>"), model="claude-opus-5",
+                      usage={"input_tokens": 30, "output_tokens": 3, "iterations": [
+                          iteration("fallback_message", "claude-opus-5", 3)]})
+        main, fixed, probe = agent([first, sticky])
+        result = main.generate("How many birds?")
+        self.assertEqual(result["prediction"], "2")
+        self.assertEqual([call.arguments for call in probe.invocations], [{"query": "count"}])
+        echoed = next(m for m in fixed.requests[1]["messages"] if m["role"] == "assistant")
+        self.assertEqual([b["type"] for b in echoed["content"]], ["text", "fallback", "thinking", "text", "tool_use"])
+        self.assertEqual(fixed.requests[1]["messages"][-2]["content"][0]["tool_use_id"], "toolu_1")
+        turns = result["extra_records"]["trajectory"]["chat_history"]
+        self.assertEqual(turns[0]["assistant"]["content"], "Counting the birds.")
+        self.assertEqual({k: turns[0]["fallback"][k] for k in ("served_by", "stop_reason", "switches")},
+                         {"served_by": "claude-opus-5", "stop_reason": "tool_use",
+                          "switches": [{"from": "claude-opus-5-6", "to": "claude-opus-5", "category": "cyber"}]})
+        self.assertEqual([i["model"] for i in turns[0]["fallback"]["iterations"]], ["claude-opus-5-6", "claude-opus-5"])
+        self.assertEqual((turns[1]["fallback"]["served_by"], turns[1]["fallback"]["switches"]), ("claude-opus-5", []))
+        self.assertEqual(result["extra_records"]["usage"]["total"]["output_tokens"], 9)
 
     def test_failed_tool_and_multiple_calls_return_errors_without_running(self):
         def fail(call, memory):
@@ -242,8 +309,8 @@ class AgentLoopTests(unittest.TestCase):
         adapter = ModelAdapter({"alias": "claude-sonnet-5-6", "base": "https://api.anthropic.com"}, requester=fixed)
         self.assertEqual(adapter.generate_text([{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
                                                max_tokens=4096), "code")
-        self.assertEqual({k: fixed.requests[0][k] for k in ("system", "max_tokens", "output_config")},
-                         {"system": "s", "max_tokens": 4096, "output_config": {"effort": "medium"}})
+        self.assertEqual({k: fixed.requests[0][k] for k in ("system", "max_tokens", "output_config", "fallbacks")},
+                         {"system": "s", "max_tokens": 4096, "output_config": {"effort": "medium"}, "fallbacks": "default"})
         aux = AuxiliaryModel({"alias": "claude-haiku-5-5", "base": "https://api.anthropic.com", "key": "k"})
         self.assertIsNone(aux.client)
         with patch.object(claude, "client", return_value="sdk"), \
@@ -253,7 +320,7 @@ class AgentLoopTests(unittest.TestCase):
                 aux.generate("Summarize", require_complete=True)
         body = send.call_args_list[0].args[1]
         self.assertEqual((body["max_tokens"], body["output_config"]), (512, {"effort": "medium"}))
-        self.assertNotIn("temperature", body)
+        self.assertFalse({"temperature", "fallbacks"} & set(body))  # Haiku 5.5 has no fallback
 
 
 @unittest.skipUnless(importlib.util.find_spec("anthropic") and claude.MIN_SDK <= tuple(
@@ -276,6 +343,9 @@ class SdkTransportTests(unittest.TestCase):
                                                     "delta": {"type": "thinking_delta", "thinking": block["thinking"]}}),
                            ("content_block_delta", {"type": "content_block_delta", "index": index,
                                                     "delta": {"type": "signature_delta", "signature": block["signature"]}})]
+            elif block["type"] == "fallback":
+                events.append(("content_block_start", {"type": "content_block_start", "index": index,
+                                                       "content_block": block}))
             else:
                 events += [("content_block_start", {"type": "content_block_start", "index": index,
                                                     "content_block": dict(block, input={})}),
@@ -284,7 +354,8 @@ class SdkTransportTests(unittest.TestCase):
             events.append(("content_block_stop", {"type": "content_block_stop", "index": index}))
         events += [("message_delta", {"type": "message_delta", "delta": {"stop_reason": message["stop_reason"],
                                                                          "stop_sequence": None},
-                                      "usage": {"output_tokens": message["usage"]["output_tokens"]}}),
+                                      "usage": {k: message["usage"][k] for k in ("output_tokens", "iterations")
+                                                if k in message["usage"]}}),
                    ("message_stop", {"type": "message_stop"})]
         return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
 
@@ -317,11 +388,42 @@ class SdkTransportTests(unittest.TestCase):
             json.dumps(response)  # plain JSON, safe for trajectories
             path, headers, sent = seen[0]
             self.assertEqual((path, headers["anthropic-workspace-id"]), ("/v1/messages", "wrkspc_fixture"))
-            self.assertEqual({k: sent[k] for k in ("model", "thinking", "cache_control", "stream")},
+            self.assertIn(claude.FALLBACK_BETA, headers["anthropic-beta"])
+            self.assertNotIn("betas", sent)
+            self.assertEqual({k: sent[k] for k in ("model", "thinking", "cache_control", "stream", "fallbacks")},
                              {"model": "claude-opus-5-6", "thinking": {"type": "adaptive", "display": "summarized"},
-                              "cache_control": {"type": "ephemeral"}, "stream": True})
+                              "cache_control": {"type": "ephemeral"}, "stream": True, "fallbacks": "default"})
             with self.assertRaisesRegex(RuntimeError, "HTTP 400: .*fixture rejection"):
                 adapter.request(body["messages"])
+
+    def test_streamed_fallback_reply_keeps_the_switch_and_served_by_model(self):
+        import anthropic
+        import httpx2
+        streamed = dict(reply("<answer>2</answer>"), model="claude-opus-5",
+                        content=[copy.deepcopy(FALLBACK), {"type": "text", "text": "<answer>2</answer>"}],
+                        usage={"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0,
+                               "cache_creation_input_tokens": 0, "iterations": [
+                                   iteration("message", "claude-opus-5-6", 0),
+                                   iteration("fallback_message", "claude-opus-5", 5)]})
+        sent, replies = [], [streamed, reply("<answer>2</answer>")]
+        handler = lambda request: (sent.append(dict(request.headers)), httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, text=self.events(replies.pop(0))))[1]
+        sdk = anthropic.Anthropic(api_key="fixture", base_url="https://api.anthropic.com", max_retries=0,
+                                  http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))
+        adapter = ModelAdapter({"alias": "claude-opus-5-6", "base": "https://api.anthropic.com", "key": "fixture"})
+        with patch.object(claude, "client", return_value=sdk):
+            response = adapter.request([adapter.encode_message({"role": "user", "content": "How many?"})])
+        self.assertEqual(adapter.parse(response, 0)[0], "<answer>2</answer>")
+        self.assertEqual(response["content"][0], FALLBACK)
+        info = adapter.fallback_info(response)
+        self.assertEqual((info["served_by"], [i["type"] for i in info["iterations"]]),
+                         ("claude-opus-5", ["message", "fallback_message"]))
+        json.dumps(response)
+        off = ModelAdapter({"alias": "claude-opus-5-6", "base": "https://api.anthropic.com", "key": "fixture",
+                            "fallbacks": "none"})
+        with patch.object(claude, "client", return_value=sdk):
+            off.request([off.encode_message({"role": "user", "content": "How many?"})])
+        self.assertNotIn("server-side-fallback", sent[-1].get("anthropic-beta", ""))
 
     def test_client_settings(self):
         sdk = claude.client("https://api.anthropic.com", "fixture", 30, 2, "wrkspc_fixture")

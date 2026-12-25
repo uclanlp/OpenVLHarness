@@ -8,6 +8,9 @@
 # (Opus 5.6 allows up to 128000). Medium is Opus 5.6's own default. Sampling options
 # are rejected. Opus 5.6 needs an organization with 30-day data retention; under zero
 # data retention use claude-opus-5-5. For another Claude model, change the alias.
+# Server-side fallbacks are on: a request that Claude's safety classifiers decline is
+# answered by Anthropic's recommended fallback model and marked in the trajectory; set
+# fallbacks: none on the orchestrator to keep every answer on Opus 5.6.
 # The Anthropic SDK retries orchestrator requests up to 8 times on connection errors,
 # HTTP 408, 409, 429 and 5xx; tool-router requests retry as in the other presets.
 # The auxiliary model uses retry: 2.

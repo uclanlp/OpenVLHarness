@@ -476,8 +476,16 @@ and sampling options are rejected. Thinking summaries are kept in the trajectory
   5.2, Opus 5.5 and 5.6 and Sonnet 5.5 and 5.6 reject forced tool use (`required`).
 - An API key that is not scoped to one workspace needs `workspace_id: <workspace ID>`
   in the orchestrator service.
-- Anthropic's server-side fallbacks are off: a request Claude declines (`refusal`)
-  counts as a failed answer instead of being answered by another model.
+- Server-side fallbacks are on (`fallbacks: default`, beta
+  `server-side-fallback-2026-07-01`) for every alias except `claude-haiku-5-5`, which
+  has none. When Claude's safety classifiers decline a request, Anthropic re-runs it on
+  the model it recommends for that refusal category and returns that model's answer;
+  for about an hour, later turns of the same conversation go straight to that model.
+  Each such turn has a `fallback` record in the trajectory's `chat_history`
+  (`served_by`, each switch with its refusal category, per-attempt usage); the usage
+  totals count only the attempt that answered. Set `fallbacks: none` in the
+  orchestrator service to keep every answer on the named model. A request that the
+  whole chain declines (`refusal`) counts as a failed answer.
 - Anthropic's vision guide says Claude locates objects better in pixel coordinates
   than on a 0-1000 scale, which the zoom and grounding tools use. The tools are
   unchanged here.

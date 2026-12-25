@@ -9,6 +9,11 @@ Claude models since Claude 5 always think, and each thinking block is bound to t
 conversation before it: a request whose earlier turns differ from the ones the block
 was produced in is rejected. The history is therefore append-only, and every assistant
 turn goes back exactly as Claude returned it, thinking blocks included.
+
+Server-side fallbacks are on by default (`fallbacks: "default"`): when Claude's safety
+classifiers decline a request, Anthropic re-runs it on the model it recommends for
+that refusal category and returns that model's answer. fallback_info reports such
+turns, and echo_content sends them back in the form the API requires.
 """
 import base64
 import binascii
@@ -26,6 +31,9 @@ MAX_VISUAL_TOKENS = 4784
 MAX_IMAGE_BASE64 = 10_000_000
 MEDIA_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png", "GIF": "image/gif", "WEBP": "image/webp"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+#: "default" lets Anthropic pick the fallback model for each refusal category.
+FALLBACK_MODES = ("default", "none")
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MIN_SDK = (2, 15)
 _DATA_URL = re.compile(r"data:[^,;]*(?:;[^,;]*)*;base64,(?P<data>.*)", re.DOTALL)
 
@@ -173,6 +181,7 @@ def payload(model, messages, tools=None, tool_choice="auto", options=None):
     every Claude model since Claude 5 it cannot be turned off) and returns readable
     summaries for the trajectory; reasoning_effort sets output_config.effort. The whole
     request is cached, so each turn reads the previous turn's prefix from the cache.
+    fallbacks "default" adds the server-side fallback beta.
     """
     options = options or {}
     rest = list(messages)
@@ -189,6 +198,8 @@ def payload(model, messages, tools=None, tool_choice="auto", options=None):
     if tools:
         body["tools"] = [_tool(t) for t in tools]
         body["tool_choice"] = _tool_choice(tool_choice)
+    if options.get("fallbacks", "none") == "default":
+        body.update(betas=[FALLBACK_BETA], fallbacks="default")
     return body
 
 
@@ -222,12 +233,14 @@ def send(sdk_client, body, endpoint):
     """Send one request and return the final message as a plain dict.
 
     The request streams, which the SDK requires for large max_tokens, and only the
-    final message is read. SDK errors become RuntimeError, as other providers' HTTP
+    final message is read. A body with betas (server-side fallbacks) goes through the
+    SDK's beta Messages API. SDK errors become RuntimeError, as other providers' HTTP
     failures do, after the SDK's own retries.
     """
     import anthropic
+    api = sdk_client.beta.messages if "betas" in body else sdk_client.messages
     try:
-        with sdk_client.messages.stream(**body) as stream:
+        with api.stream(**body) as stream:
             return stream.get_final_message().to_dict(mode="json")
     except anthropic.APIStatusError as exc:
         raise RuntimeError(f"Model request failed at endpoint {endpoint}: HTTP {exc.status_code}: {exc.message}") from exc
@@ -238,9 +251,12 @@ def send(sdk_client, body, endpoint):
 def parse(response, turn_idx, logger=None):
     """Return (text, calls, content) from a Messages reply.
 
-    content is the reply's block list, kept to go back unchanged. A refusal returns no
-    text and no calls. A tool call runs only when the reply stopped for it: in a reply
-    cut off at max_tokens the call becomes a parse_error, as do multiple calls in one turn.
+    content is the reply's block list, kept to go back unchanged. A refusal (by the whole
+    fallback chain, when fallbacks are on) returns no text and no calls. A tool call runs
+    only when the reply stopped for it: in a reply cut off at max_tokens the call becomes
+    a parse_error, as do multiple calls in one turn. After a fallback mid-reply, text
+    before the switch is kept (the fallback model continued from it) and tool calls
+    before it are dropped.
 
     Raises:
         RuntimeError: The reply has no content list.
@@ -255,8 +271,9 @@ def parse(response, turn_idx, logger=None):
         return "", [], content
     blocks = [b for b in content if isinstance(b, dict)]
     text = "".join(b.get("text") or "" for b in blocks if b.get("type") == "text").strip()
+    switch = max((i for i, b in enumerate(blocks) if b.get("type") == "fallback"), default=-1)
     calls = []
-    for idx, block in enumerate(b for b in blocks if b.get("type") == "tool_use"):
+    for idx, block in enumerate(b for b in blocks[switch + 1:] if b.get("type") == "tool_use"):
         args = block.get("input")
         error = None
         if not isinstance(args, dict):
@@ -274,6 +291,46 @@ def parse(response, turn_idx, logger=None):
                                    "message": "Multiple tool calls in one assistant message are not allowed. "
                                               "Call at most one tool per turn."}
     return text, calls, content
+
+
+def echo_content(content):
+    """Return a reply's content as it must go back in the next request.
+
+    Without a fallback block this is the content unchanged. After a fallback mid-reply,
+    the API takes back only text, fallback blocks and paired server-tool blocks from
+    before the last switch, and everything after it.
+    """
+    content = cp.deepcopy(content)
+    switch = max((i for i, b in enumerate(content) if isinstance(b, dict) and b.get("type") == "fallback"), default=-1)
+    if switch < 0:
+        return content
+    before = [b for b in content[:switch] if isinstance(b, dict)]
+    results = {b.get("tool_use_id") for b in before if str(b.get("type", "")).endswith("_tool_result")}
+    used = {b.get("id") for b in before if b.get("type") == "server_tool_use"} & results
+    kept = [b for b in before if b.get("type") in ("text", "fallback")
+            or (b.get("type") == "server_tool_use" and b.get("id") in used)
+            or (str(b.get("type", "")).endswith("_tool_result") and b.get("tool_use_id") in used)]
+    return kept + content[switch:]
+
+
+def fallback_info(response):
+    """Return which model answered when a fallback model served the reply, else None.
+
+    A fallback_message entry in usage.iterations marks a reply served by a fallback model,
+    including later turns that Anthropic routes straight to it; fallback blocks mark
+    where the switch happened. Top-level usage covers only the serving attempt, so the
+    per-attempt usage is kept here.
+    """
+    if not isinstance(response, dict):
+        return None
+    iterations = (response.get("usage") or {}).get("iterations") or []
+    switches = [{"from": (b.get("from") or {}).get("model"), "to": (b.get("to") or {}).get("model"),
+                 "category": (b.get("trigger") or {}).get("category")}
+                for b in response.get("content") or [] if isinstance(b, dict) and b.get("type") == "fallback"]
+    if not switches and not any(isinstance(i, dict) and i.get("type") == "fallback_message" for i in iterations):
+        return None
+    return {"served_by": response.get("model"), "stop_reason": response.get("stop_reason"),
+            "switches": switches, "iterations": cp.deepcopy(iterations)}
 
 
 def incomplete_reason(response):
