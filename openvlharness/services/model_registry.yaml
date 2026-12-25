@@ -79,6 +79,26 @@ templates:
     append_final_message: true
     context_error_fallback: false
     allowed_options: [max_tokens, reasoning_effort, service_tier]
+  # Claude through Anthropic's Messages API (https://api.anthropic.com), sent with the
+  # Anthropic SDK (openvlharness[claude]). Every Claude model since Claude 5 always
+  # thinks (adaptively); reasoning_effort (low, medium, high, xhigh or max) sets how much,
+  # and sampling options are rejected. Each turn goes back unchanged, thinking included,
+  # so the policy matches openai_responses: no extra text-only request, which would
+  # follow an appended assistant turn. fallbacks: default re-runs a request declined by
+  # Claude's safety classifiers on Anthropic's recommended model for that category;
+  # none keeps every answer on the named model. workspace_id is for an API key not
+  # scoped to one workspace.
+  claude: &claude
+    prompt_bundle: openai_v1
+    adapter: messages
+    final_answer: answer_tag_or_text
+    context_policy: provider_enforced
+    extra_final_request: false
+    continue_empty_answer: false
+    append_final_message: true
+    context_error_fallback: false
+    fallbacks: default
+    allowed_options: [max_tokens, reasoning_effort, fallbacks, workspace_id]
 
 profiles:
   # Qwen3-VL Instruct models served with vLLM (hermes tool parser). Raw trace export
@@ -319,3 +339,49 @@ profiles:
     <<: *minimax
     model_id: MiniMax-M4-Highspeed
     allowed_options: [max_tokens, reasoning_effort]
+
+  # Claude models since Claude 5, all with image input and tool use. Claude Mythos is
+  # open only to organizations verified by Anthropic. Claude Fable 5.2 and Opus 5.6
+  # need an organization with 30-day data retention (not zero data retention).
+  # Default effort: medium on Opus 5.6 and 5.5, Sonnet 5.6 and Haiku 5.5, high otherwise.
+  # Claude Haiku 5.5 has no server-side fallback.
+  claude-fable-5-2:
+    <<: *claude
+    model_id: claude-fable-5-2
+  claude-fable-5-1:
+    <<: *claude
+    model_id: claude-fable-5-1
+  claude-fable-5:
+    <<: *claude
+    model_id: claude-fable-5
+  claude-mythos-5-2:
+    <<: *claude
+    model_id: claude-mythos-5-2
+  claude-mythos-5-1:
+    <<: *claude
+    model_id: claude-mythos-5-1
+  claude-mythos-5:
+    <<: *claude
+    model_id: claude-mythos-5
+  claude-opus-5-6:
+    <<: *claude
+    model_id: claude-opus-5-6
+  claude-opus-5-5:
+    <<: *claude
+    model_id: claude-opus-5-5
+  claude-opus-5:
+    <<: *claude
+    model_id: claude-opus-5
+  claude-sonnet-5-6:
+    <<: *claude
+    model_id: claude-sonnet-5-6
+  claude-sonnet-5-5:
+    <<: *claude
+    model_id: claude-sonnet-5-5
+  claude-sonnet-5:
+    <<: *claude
+    model_id: claude-sonnet-5
+  claude-haiku-5-5:
+    <<: *claude
+    model_id: claude-haiku-5-5
+    fallbacks: none

@@ -34,6 +34,9 @@ class RegistryTests(unittest.TestCase):
                 if profile["adapter"] == "responses":
                     self.assertEqual(adapter.endpoint, "https://fixture.invalid/v1/responses")
                     self.assertEqual((payload["max_output_tokens"], payload["store"]), (64, False))
+                elif profile["adapter"] == "messages":
+                    self.assertEqual(adapter.endpoint, "https://fixture.invalid/v1/messages")
+                    self.assertEqual(payload["max_tokens"], 64)
                 else:
                     self.assertEqual(adapter.endpoint, "https://fixture.invalid/v1/chat/completions")
                     self.assertEqual(payload["max_tokens"], 64)

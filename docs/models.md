@@ -40,8 +40,9 @@ from the paper and have not been benchmarked:
 | [gemini_4_carbon.yaml](../configs/agent/gemini_4_carbon.yaml) | `gemini-4-carbon` | `gemini-4-carbon` | Chat Completions | Google's default sampling, high effort, 32768 tokens |
 | [minimax_m4.yaml](../configs/agent/minimax_m4.yaml) | `minimax-m4` | `MiniMax-M4` | Chat Completions | MiniMax's fixed sampling and default (max) effort, 65536 tokens |
 | [qwen4_max.yaml](../configs/agent/qwen4_max.yaml) | `qwen4-max` | `qwen4-max` | Chat Completions | Qwen's default sampling and effort (high), 65536 tokens |
+| [claude_opus_5_6.yaml](../configs/agent/claude_opus_5_6.yaml) | `claude-opus-5-6` | `claude-opus-5-6` | Messages (Anthropic) | adaptive thinking at medium effort, no sampling options, 32000 tokens |
 
-All seven generate code with the orchestrator's own options (`generation: inherit`),
+All eight generate code with the orchestrator's own options (`generation: inherit`),
 because the fixed coding generator's temperature 0 and 4096-token cap do not suit
 models that reason before they answer, and Moonshot rejects temperature 0.
 
@@ -62,6 +63,7 @@ family:
 | Kimi | `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` | `kimi_k31_pro.yaml` |
 | Gemini | `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` | `gemini_4_carbon.yaml` |
 | MiniMax | `minimax-m4`, `minimax-m4-highspeed` | `minimax_m4.yaml` |
+| Claude | `claude-fable-5`, `claude-fable-5-1`, `claude-fable-5-2`, `claude-mythos-5`, `claude-mythos-5-1`, `claude-mythos-5-2`, `claude-opus-5`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-haiku-5-5` | `claude_opus_5_6.yaml` |
 
 To use one, copy the family's preset and change the orchestrator's `alias`; leave
 the auxiliary model on `qwen3-vl-8b-instruct`:
@@ -102,7 +104,9 @@ benchmarked. Every OpenAI alias registered by December 3, 2026 also completed a 
 two-turn request that day: an image and one function tool, a tool call, then an image
 tool result and a tagged final answer. The aliases added on December 19, 2026
 (`gpt-6.3-astra` and the Gemini, MiniMax and Qwen4-Max aliases) are checked offline
-only, against recorded request and response shapes. Qwen3.5-9B and Qwen3.8-27B were run the same
+only, against recorded request and response shapes. So are the Claude aliases (December
+24, 2026): request construction, image resizing and the agent loop against recorded
+Messages replies, and the Anthropic SDK (2.15 and 2.25) against a mock server. Qwen3.5-9B and Qwen3.8-27B were run the same
 day against local vLLM servers ([Qwen3.5 and Qwen3.8](#qwen35-and-qwen38)). To add a
 model outside these families, register its served ID, API protocol, prompt bundle and
 supported options in the registry.
@@ -111,7 +115,7 @@ supported options in the registry.
 
 When a model service omits `max_tokens`, the adapter uses 4096 for both local
 context reservation and the provider's output limit (`max_tokens` for Chat
-Completions, `max_output_tokens` for Responses). Explicit limits and the paper
+Completions and Messages, `max_output_tokens` for Responses). Explicit limits and the paper
 presets retain their configured budgets.
 
 When `agent.max_context_length` is set, it must be greater than the orchestrator's
@@ -377,7 +381,7 @@ Each preset reads the credential from `MODEL_API_KEY`.
 
 Model bases accept either a bare service base, such as
 `http://127.0.0.1:8222`, or a base ending in `/v1`; the adapter constructs the
-profile's `/v1/chat/completions` or `/v1/responses` endpoint. A full endpoint is
+profile's `/v1/chat/completions`, `/v1/responses` or `/v1/messages` endpoint. A full endpoint is
 also accepted when it matches the profile's protocol. The GPT presets send
 `store=false`, medium reasoning, and an output budget of 16000 through Responses.
 Access to the exact model ID must be available on the chosen endpoint;
@@ -445,6 +449,46 @@ export MODEL_API_KEY="${DASHSCOPE_API_KEY:?Set DASHSCOPE_API_KEY in your environ
 Qwen4-Max thinks by default; `reasoning_effort` takes `low`, `high` (the default) or
 `xhigh`, and Qwen maps `minimal`, `medium` and `max` onto those. Tool-call turns go
 back with their `reasoning_content`.
+
+For Claude on Anthropic's API, install the SDK (`pip install -e '.[claude]'`), keep
+the auxiliary variables pointing to Qwen and set:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+export MODEL_BASE_URL=https://api.anthropic.com
+export MODEL_API_KEY=EMPTY   # the SDK then uses ANTHROPIC_API_KEY or the ant sign-in
+```
+
+The Claude aliases are the models released since Claude 5; Mythos is open only to
+organizations Anthropic has verified, and Fable 5.2 and Opus 5.6 need an organization
+with 30-day data retention. Requests go to the Messages API through the Anthropic SDK.
+Claude always thinks: `reasoning_effort` takes `low`, `medium`, `high`, `xhigh` or `max`
+(default `medium` on Opus 5.5 and 5.6, Sonnet 5.6 and Haiku 5.5, `high` on the others),
+and sampling options are rejected. Thinking summaries are kept in the trajectory.
+
+- Each reply goes back exactly as Claude returned it, thinking blocks included, and
+  earlier turns are never edited: Claude rejects a request whose history differs from
+  the one its thinking was produced in.
+- Tool evidence, images included, goes back in a `tool_result` block. Images larger
+  than the model reads (2,576 px on the long edge or 4,784 visual tokens) are downsized
+  before sending, to the size the API would resize them to.
+- One tool call per turn, with `tool_choice: auto`. Fable 5.1 and 5.2, Mythos 5.1 and
+  5.2, Opus 5.5 and 5.6 and Sonnet 5.5 and 5.6 reject forced tool use (`required`).
+- An API key that is not scoped to one workspace needs `workspace_id: <workspace ID>`
+  in the orchestrator service.
+- Server-side fallbacks are on (`fallbacks: default`, beta
+  `server-side-fallback-2026-07-01`) for every alias except `claude-haiku-5-5`, which
+  has none. When Claude's safety classifiers decline a request, Anthropic re-runs it on
+  the model it recommends for that refusal category and returns that model's answer;
+  for about an hour, later turns of the same conversation go straight to that model.
+  Each such turn has a `fallback` record in the trajectory's `chat_history`
+  (`served_by`, each switch with its refusal category, per-attempt usage); the usage
+  totals count only the attempt that answered. Set `fallbacks: none` in the
+  orchestrator service to keep every answer on the named model. A request that the
+  whole chain declines (`refusal`) counts as a failed answer.
+- Anthropic's vision guide says Claude locates objects better in pixel coordinates
+  than on a 0-1000 scale, which the zoom and grounding tools use. The tools are
+  unchanged here.
 
 Tool server addresses and search/storage credentials are configured separately;
 these model variables alone do not start the tool services.

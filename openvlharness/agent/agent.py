@@ -169,6 +169,9 @@ class MainAgent:
                 _accumulate(usage, response["usage"])
             text, calls, original = adapter.parse(response, index)
             turn = self._turn(index, text, calls)
+            fallback = adapter.fallback_info(response)
+            if fallback:
+                turn["fallback"] = fallback
             if calls:
                 adapter.append_assistant_calls(history, text, calls, original)
                 deferred = []
