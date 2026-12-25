@@ -6,8 +6,13 @@ from ..smp import *
 import re
 
 
+def _verbose_enabled():
+    """VERBOSE is a logging switch. Unset, empty, 0, false, no and off leave it off."""
+    return os.environ.get('VERBOSE', '').strip().lower() not in ('', '0', 'false', 'no', 'off')
+
+
 def can_infer_option(answer, choices):
-    verbose = os.environ.get('VERBOSE', 0)
+    verbose = _verbose_enabled()
     # Choices is a dictionary
     if 'Failed to obtain answer via API' in answer:
         return False
@@ -38,11 +43,10 @@ def can_infer_option(answer, choices):
     count = count_choice(splits, choices)
 
     if count == 1:
+        if 'A' in splits and len(splits) > 3 and verbose:
+            logger = get_logger('Evaluation')
+            logger.info(f'A might be a quantifier in the string: {answer}.')
         for ch in choices:
-            if 'A' in splits and len(splits) > 3 and verbose:
-                logger = get_logger('Evaluation')
-                logger.info(f'A might be a quantifier in the string: {answer}.')
-                return False
             if ch in splits and splits.index(ch) > (len(splits) - 5):
                 return ch
     elif count == 0 and count_choice(splits, {'Z', ''}) == 1:
